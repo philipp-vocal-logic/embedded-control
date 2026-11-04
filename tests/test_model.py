@@ -86,3 +86,49 @@ def test_check_wiring_accepts_valid_board_and_detects_violations() -> None:
     violations = check_wiring(restricted, bad_board)
     for expected in ("family", "pin 25", "none", "up", "down", "LED_A", "duplicate pin", "hb"):
         assert any(expected in v for v in violations)
+    _check_variant_wiring_rules()
+
+
+def _check_variant_wiring_rules() -> None:
+    rp2040_prof = _sample_profile(family="rp2040", pin_count=30)
+    rp2350_prof = _sample_profile(family="rp2350", pin_count=30)
+    pico_ok = Board(
+        "pico",
+        "rp2040",
+        "PROBE00000000002",
+        (PlannedSignal("LED_STATUS", 25, "out", "high", "none"),),
+        (PlannedTask("heartbeat", 500, 0),),
+        "pico",
+    )
+    assert check_wiring(rp2040_prof, pico_ok) == []
+
+    for reserved_pin in (23, 24, 29):
+        pico_bad = Board(
+            "pico",
+            "rp2040",
+            "PROBE00000000002",
+            (PlannedSignal("INTERNAL_PIN", reserved_pin, "in", "high", "none"),),
+            (PlannedTask("heartbeat", 500, 0),),
+            "pico",
+        )
+        assert check_wiring(rp2040_prof, pico_bad) == [
+            f"signals[0] (INTERNAL_PIN): pin {reserved_pin} is reserved on board variant 'pico'"
+        ]
+
+    for reserved_pin in (23, 24, 25, 29):
+        pico2w_bad = Board(
+            "pico2w",
+            "rp2350",
+            "PROBE00000000001",
+            (PlannedSignal("LED_STATUS", reserved_pin, "out", "high", "none"),),
+            (PlannedTask("heartbeat", 500, 0),),
+            "pico2_w",
+        )
+        assert check_wiring(rp2350_prof, pico2w_bad) == [
+            f"signals[0] (LED_STATUS): pin {reserved_pin} is reserved on board variant 'pico2_w'"
+        ]
+
+    wrong_family = Board("mismatch", "rp2040", "S1", (), (), "pico2_w")
+    assert check_wiring(rp2040_prof, wrong_family) == [
+        "board (mismatch): variant 'pico2_w' requires 'rp2350'"
+    ]

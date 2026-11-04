@@ -136,6 +136,14 @@ def test_cli_check_and_load_commands(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert main(["check", "--board", str(bad_wiring)]) == 1
     assert "[ERR_CAPABILITY]" in capsys.readouterr().out
 
+    pico2w_bad = tmp_path / "pico2w_bad.toml"
+    pico2w_bad.write_text(
+        VALID_WIRING_TOML.replace('family = "rp2040"', 'family = "rp2350"\nvariant = "pico2_w"'),
+        encoding="utf-8",
+    )
+    assert main(["check", "--board", str(pico2w_bad)]) == 1
+    assert "reserved on board variant 'pico2_w'" in capsys.readouterr().out
+
     bad_img = tmp_path / "bad.elf"
     bad_img.write_bytes(riscv_sram_image())
     assert (

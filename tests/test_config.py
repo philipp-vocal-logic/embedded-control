@@ -98,6 +98,11 @@ def test_committed_family_profiles_load_as_real_hardware() -> None:
         require_real_hardware(profile)
         board_text = VALID_WIRING_TOML.replace("rp2040", family).replace("pin = 25", "pin = 8")
         assert check_wiring(profile, parse_board(board_text, require_wiring=True)) == []
+    boards_root = default_profile_path("rp2040").parent.parent / "boards"
+    for board_file in sorted(boards_root.glob("*.toml")):
+        board = load_board(board_file, require_wiring=True)
+        profile = load_capability_profile(default_profile_path(board.family))
+        assert check_wiring(profile, board) == []
 
 
 @pytest.mark.parametrize(
@@ -109,6 +114,10 @@ def test_committed_family_profiles_load_as_real_hardware() -> None:
         (VALID_WIRING_TOML.replace("heartbeat", "BadTask"), "tasks\\[0\\]\\.name"),
         (VALID_WIRING_TOML.replace("offset_ms = 0", "offset_ms = 500"), "offset_ms"),
         (VALID_WIRING_TOML.replace("rp2040", "stm32"), "board\\.family"),
+        (
+            VALID_WIRING_TOML.replace('family = "rp2040"', 'family = "rp2040"\nvariant = "bad"'),
+            "board\\.variant",
+        ),
         (VALID_WIRING_TOML.replace("PROBE00000000002", "bad;s"), "probe_serial"),
     ],
 )

@@ -75,50 +75,30 @@ class FamilySpec:
 
 
 RP_ADAPTER = "-f interface/cmsis-dap.cfg -c 'transport select swd' -c 'set USE_CORE 0'"
+RP2040_OPENOCD = f"openocd {RP_ADAPTER} -c 'adapter speed 5000' -f target/rp2040.cfg"
+RP2350_OPENOCD = f"openocd-rpi {RP_ADAPTER} -f target/rp2350.cfg -c 'adapter speed 5000'"
+RP2040_HEAD = ("rp2040", "2e8a:000c", EM_ARM, RP2040_OPENOCD, "swd", 0x0BC12477, 0x40000000)
+RP2350_HEAD = ("rp2350", "2e8a:000c", EM_ARM, RP2350_OPENOCD, "swd", 0x4C013477, 0x40000000)
+ESP32C6_HEAD = ("esp32c6", "303a:1001", EM_RISCV, "openocd-esp32 -f board/esp32c6-builtin.cfg")
+ESP32C6_PROBES = ("jtag", 0x0000DC25, 0x600B0850, 0x40800000, 0x60090000, (0x100, 0x80))
+RP2040_MEM = {"flash": Region(0x10000000, 0x200000), "sram": Region(0x20000000, 0x42000)}
+RP2350_MEM = {"flash": Region(0x10000000, 0x400000), "sram": Region(0x20000000, 0x82000)}
 FAMILY_SPECS: dict[str, FamilySpec] = {
     "rp2040": FamilySpec(
-        "rp2040",
-        "2e8a:000c",
-        EM_ARM,
-        f"openocd {RP_ADAPTER} -c 'adapter speed 5000' -f target/rp2040.cfg",
-        "swd",
-        0x0BC12477,
-        0x40000000,
-        0x20000000,
-        0x4001C000,
-        (0x08, 0x04),
-        {"flash": Region(0x10000000, 0x200000), "sram": Region(0x20000000, 0x42000)},
-        0x4005B000,
-        (0x4000C000, 0x100),
+        *RP2040_HEAD, 0x20000000, 0x4001C000, (8, 4), RP2040_MEM, 0x4005B000, (0x4000C000, 0x100)
     ),
     "rp2350": FamilySpec(
-        "rp2350",
-        "2e8a:000c",
-        EM_ARM,
-        f"openocd-rpi {RP_ADAPTER} -f target/rp2350.cfg -c 'adapter speed 5000'",
-        "swd",
-        0x4C013477,
-        0x40000000,
-        0x20000000,
-        0x40038000,
-        (0x08, 0x04),
-        {"flash": Region(0x10000000, 0x400000), "sram": Region(0x20000000, 0x82000)},
-        0x400DB000,
-        (0x40020000, 0x200),
+        *RP2350_HEAD, 0x20000000, 0x40038000, (8, 4), RP2350_MEM, 0x400DB000, (0x40020000, 0x200)
     ),
-    "esp32c6": FamilySpec(
-        "esp32c6",
-        "303a:1001",
-        EM_RISCV,
-        "openocd-esp32 -f board/esp32c6-builtin.cfg",
-        "jtag",
-        0x0000DC25,
-        0x600B0850,
-        0x40800000,
-        0x60090000,
-        (0x100, 0x80),
-        {"sram": Region(0x40800000, 0x80000)},
-    ),
+    "esp32c6": FamilySpec(*ESP32C6_HEAD, *ESP32C6_PROBES, {"sram": Region(0x40800000, 0x80000)}),
+}
+VARIANT_FAMILIES = {"pico": "rp2040", "pico_w": "rp2040", "pico2": "rp2350", "pico2_w": "rp2350"}
+PICO_RESERVED, PICO_W_RESERVED = (23, 24, 29), (23, 24, 25, 29)
+VARIANT_RESERVED_PINS: dict[str, tuple[int, ...]] = {
+    "pico": PICO_RESERVED,
+    "pico_w": PICO_W_RESERVED,
+    "pico2": PICO_RESERVED,
+    "pico2_w": PICO_W_RESERVED,
 }
 
 
@@ -195,6 +175,7 @@ class Board:
     probe_serial: str
     signals: tuple[PlannedSignal, ...] = ()
     tasks: tuple[PlannedTask, ...] = ()
+    variant: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,10 +250,13 @@ def resolve_region(spec: FamilySpec, memory: str) -> Region:
     return spec.regions[memory]
 
 
-def _check_signal(index: int, sig: PlannedSignal, prof: CapabilityProfile) -> list[str]:
-    max_pin, pull = prof.pin_count - 1, sig.pull
+def _check_signal(
+    index: int, sig: PlannedSignal, prof: CapabilityProfile, variant: str = ""
+) -> list[str]:
+    max_pin, pull, reserved = prof.pin_count - 1, sig.pull, VARIANT_RESERVED_PINS.get(variant, ())
     rules = (
         (not 0 <= sig.pin <= max_pin, f"pin {sig.pin} out of range 0..{max_pin}"),
+        (sig.pin in reserved, f"pin {sig.pin} is reserved on board variant '{variant}'"),
         (sig.direction == "out" and pull != "none", "output signal must use pull = 'none'"),
         (pull == "up" and not prof.supports_pull_up, "target does not support pull = 'up'"),
         (pull == "down" and not prof.supports_pull_down, "target does not support pull = 'down'"),
@@ -291,10 +275,14 @@ def _check_duplicates(section: str, label: str, entries: Sequence[object]) -> li
 def check_wiring(profile: CapabilityProfile, board: Board) -> list[str]:
     """Return capability violations for planned board, signals, and tasks against profile."""
     mismatch = f"board ({board.name}): family '{board.family}' != '{profile.family}'"
+    expected = VARIANT_FAMILIES.get(board.variant, board.family)
+    variant_mismatch = f"board ({board.name}): variant '{board.variant}' requires '{expected}'"
+    signals = board.signals
     return [
         *([mismatch] if board.family and board.family != profile.family else []),
-        *(v for index, s in enumerate(board.signals) for v in _check_signal(index, s, profile)),
-        *_check_duplicates("signals", "name", [s.name for s in board.signals]),
-        *_check_duplicates("signals", "pin", [s.pin for s in board.signals]),
+        *([variant_mismatch] if board.variant and expected != board.family else []),
+        *(v for i, s in enumerate(signals) for v in _check_signal(i, s, profile, board.variant)),
+        *_check_duplicates("signals", "name", [s.name for s in signals]),
+        *_check_duplicates("signals", "pin", [s.pin for s in signals]),
         *_check_duplicates("tasks", "name", [t.name for t in board.tasks]),
     ]

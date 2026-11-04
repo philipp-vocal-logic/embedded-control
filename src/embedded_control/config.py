@@ -13,6 +13,7 @@ from embedded_control.model import (
     FAMILY_SPECS,
     TOKEN_PATTERN,
     VALID_SOURCES,
+    VARIANT_FAMILIES,
     Board,
     CapabilityProfile,
     DebugSnapshot,
@@ -38,7 +39,7 @@ PROFILE_KEYS: dict[str, set[str]] = {
     "gpio": {"pin_count", "supports_pull_up", "supports_pull_down"},
 }
 BOARD_ROOT_KEYS = {"board", "signals", "tasks"}
-BOARD_KEYS = {"name", "family", "probe_serial"}
+BOARD_KEYS = {"name", "family", "probe_serial", "variant"}
 SIGNAL_KEYS = {"name", "pin", "dir", "active", "pull"}
 TASK_KEYS = {"name", "period_ms", "offset_ms"}
 
@@ -175,15 +176,18 @@ def parse_board(text: str, *, require_wiring: bool = False) -> Board:
     """Parse and validate a board/wiring TOML document."""
     opt_root = () if require_wiring else ("signals", "tasks")
     raw = _require_table(tomllib.loads(text), "board.toml", BOARD_ROOT_KEYS, opt_root)
-    board = _require_table(raw["board"], "board", BOARD_KEYS, ("name",))
+    board = _require_table(raw["board"], "board", BOARD_KEYS, ("name", "variant"))
     family = _require_choice(board, "family", "board", FAMILY_SPECS)
     serial = _require_pattern(board, "probe_serial", "board", TOKEN_PATTERN)
     name = _require_string(board, "name", "board") if "name" in board else serial
+    variant = (
+        _require_choice(board, "variant", "board", VARIANT_FAMILIES) if "variant" in board else ""
+    )
     raw_signals = _parse_optional_list(raw, "signals", require_wiring)
     raw_tasks = _parse_optional_list(raw, "tasks", require_wiring)
     signals = tuple(_parse_signal_entry(index, s) for index, s in enumerate(raw_signals))
     tasks = tuple(_parse_task_entry(index, t) for index, t in enumerate(raw_tasks))
-    return Board(name, family, serial, signals, tasks)
+    return Board(name, family, serial, signals, tasks, variant)
 
 
 def load_board(path: Path, *, require_wiring: bool = False) -> Board:
