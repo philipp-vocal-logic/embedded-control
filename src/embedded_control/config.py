@@ -98,8 +98,10 @@ def _require_hex_word(table: dict[str, Any], key: str, scope: str, non_zero: boo
     return word
 
 
-def _require_choice(table: dict[str, Any], key: str, scope: str, choices: frozenset[str]) -> str:
-    word = _require_string(table, key, scope)
+def _require_choice(
+    table: dict[str, Any], key: str, scope: str, choices: frozenset[str], default: str = ""
+) -> str:
+    word = default if default and key not in table else _require_string(table, key, scope)
     if word not in choices:
         raise ValueError(f"'{scope}.{key}' must be one of {sorted(choices)}: '{word}'")
     return word
@@ -150,7 +152,7 @@ def _parse_signal_entry(index: int, raw_entry: Any) -> PlannedSignal:
         _require_int(entry, "pin", scope, minimum=0),
         _require_choice(entry, "dir", scope, SIGNAL_DIRECTIONS),
         _require_choice(entry, "active", scope, SIGNAL_ACTIVES),
-        _require_choice({"pull": entry.get("pull", "none")}, "pull", scope, SIGNAL_PULLS),
+        _require_choice(entry, "pull", scope, SIGNAL_PULLS, default="none"),
     )
 
 
@@ -178,15 +180,9 @@ def parse_board(text: str, *, require_wiring: bool = False) -> Board:
     """Parse and validate a board/wiring TOML document."""
     opt_root = frozenset() if require_wiring else frozenset({"signals", "tasks"})
     raw = _require_table(tomllib.loads(text), "board.toml", BOARD_ROOT_KEYS, opt_root)
-    opt_board = frozenset({"family", "probe_serial"}) if require_wiring else frozenset({"name"})
-    board = _require_table(raw["board"], "board", BOARD_KEYS, opt_board)
-    families = frozenset(FAMILY_SPECS)
-    family = _require_choice(board, "family", "board", families) if "family" in board else ""
-    serial = (
-        _require_pattern(board, "probe_serial", "board", TOKEN_PATTERN)
-        if "probe_serial" in board
-        else ""
-    )
+    board = _require_table(raw["board"], "board", BOARD_KEYS, frozenset({"name"}))
+    family = _require_choice(board, "family", "board", frozenset(FAMILY_SPECS))
+    serial = _require_pattern(board, "probe_serial", "board", TOKEN_PATTERN)
     name = _require_string(board, "name", "board") if "name" in board else serial
     raw_signals = _parse_optional_list(raw, "signals", require_wiring)
     raw_tasks = _parse_optional_list(raw, "tasks", require_wiring)
@@ -197,15 +193,18 @@ def parse_board(text: str, *, require_wiring: bool = False) -> Board:
 
 def load_board(path: Path, *, require_wiring: bool = False) -> Board:
     """Load and validate a board TOML file from disk."""
-    board = parse_board(path.read_text(encoding="utf-8"), require_wiring=require_wiring)
-    if not require_wiring and (not board.family or not board.probe_serial):
-        raise ValueError("missing [board].family or [board].probe_serial")
-    return board
+    return parse_board(path.read_text(encoding="utf-8"), require_wiring=require_wiring)
+
+
+def _format_provenance(execution_source: str, host: str, **extra: str) -> str:
+    lines = ["[provenance]", f'execution_source = "{execution_source}"', f'host = "{host}"']
+    lines.extend(f'{key} = "{word}"' for key, word in extra.items())
+    return "\n".join(lines) + "\n"
 
 
 def format_discovery_report(report: DiscoveryReport) -> str:
     """Serialize a DiscoveryReport into deterministic TOML with explicit provenance."""
-    head = f'[provenance]\nexecution_source = "{report.execution_source}"\nhost = "{report.host}"\n'
+    head = _format_provenance(report.execution_source, report.host)
     return head + "".join(
         f'\n[[probes]]\nvendor_product = "{p.vendor_product}"\n'
         f'probe_serial = "{p.probe_serial}"\nproduct_name = "{p.product_name}"\n'
@@ -215,11 +214,13 @@ def format_discovery_report(report: DiscoveryReport) -> str:
 
 def format_capability_profile(profile: CapabilityProfile) -> str:
     """Serialize a CapabilityProfile into deterministic TOML with explicit provenance."""
+    prov = _format_provenance(
+        profile.execution_source, profile.host, probe_serial=profile.probe_serial
+    )
     pull_up = "true" if profile.supports_pull_up else "false"
     pull_down = "true" if profile.supports_pull_down else "false"
     return (
-        f'[provenance]\nexecution_source = "{profile.execution_source}"\n'
-        f'host = "{profile.host}"\nprobe_serial = "{profile.probe_serial}"\n\n'
+        f"{prov}\n"
         f'[target]\nfamily = "{profile.family}"\ncore = "{profile.core}"\n'
         f'chip_identifier = "{profile.chip_identifier}"\n'
         f'debug_identifier = "{profile.debug_identifier}"\n\n'
@@ -234,11 +235,14 @@ def format_capability_profile(profile: CapabilityProfile) -> str:
 
 def format_debug_snapshot(snapshot: DebugSnapshot) -> str:
     """Serialize a DebugSnapshot into deterministic TOML with explicit provenance."""
+    prov = _format_provenance(
+        snapshot.execution_source,
+        snapshot.host,
+        probe_serial=snapshot.probe_serial,
+        family=snapshot.family,
+    )
     head = (
-        f'[provenance]\nexecution_source = "{snapshot.execution_source}"\n'
-        f'host = "{snapshot.host}"\nprobe_serial = "{snapshot.probe_serial}"\n'
-        f'family = "{snapshot.family}"\n\n'
-        f'[registers]\npc = "{snapshot.program_counter}"\nsp = "{snapshot.stack_pointer}"\n'
+        f'{prov}\n[registers]\npc = "{snapshot.program_counter}"\nsp = "{snapshot.stack_pointer}"\n'
     )
     return head + "".join(
         f'\n[[memory_words]]\naddress = "{w.address}"\nword = "{w.word}"\n'
@@ -249,34 +253,22 @@ def format_debug_snapshot(snapshot: DebugSnapshot) -> str:
 def _format_packet(packet: DltPacket) -> str:
     args = ", ".join(str(arg) for arg in packet.arguments)
     return (
-        "\n[[packets]]\n"
-        f"counter = {packet.counter}\n"
-        f"timestamp_ms = {packet.timestamp_ms}\n"
-        f'severity = "{packet.severity}"\n'
-        f'ecu_id = "{packet.ecu_id}"\n'
-        f'app_id = "{packet.app_id}"\n'
-        f'context_id = "{packet.context_id}"\n'
-        f'message_id = "0x{packet.message_id:08x}"\n'
-        f"arguments = [{args}]\n"
+        f"\n[[packets]]\ncounter = {packet.counter}\ntimestamp_ms = {packet.timestamp_ms}\n"
+        f'severity = "{packet.severity}"\necu_id = "{packet.ecu_id}"\n'
+        f'app_id = "{packet.app_id}"\ncontext_id = "{packet.context_id}"\n'
+        f'message_id = "0x{packet.message_id:08x}"\narguments = [{args}]\n'
     )
 
 
 def format_trace_report(report: TraceReport) -> str:
     """Serialize a TraceReport into deterministic TOML with explicit provenance."""
-    parts = [
-        "[provenance]\n"
-        f'execution_source = "{report.execution_source}"\n'
-        f'host = "{report.host}"\n'
-        f'transport = "{report.transport}"\n'
-    ]
+    parts = [_format_provenance(report.execution_source, report.host, transport=report.transport)]
     if report.ringbuffer is not None:
         ring = report.ringbuffer
         parts.append(
-            "\n[ringbuffer]\n"
-            f"write_count = {ring.write_count}\n"
+            f"\n[ringbuffer]\nwrite_count = {ring.write_count}\n"
             f"overwrite_count = {ring.overwrite_count}\n"
-            f"capacity = {ring.capacity}\n"
-            f"count = {ring.count}\n"
+            f"capacity = {ring.capacity}\ncount = {ring.count}\n"
         )
     parts.extend(_format_packet(packet) for packet in report.packets)
     return "".join(parts)
@@ -284,14 +276,10 @@ def format_trace_report(report: TraceReport) -> str:
 
 def format_rpc_report(report: RpcReport) -> str:
     """Serialize an RpcReport into deterministic TOML with explicit provenance."""
+    prov = _format_provenance(report.execution_source, report.host, transport=report.transport)
     return (
-        "[provenance]\n"
-        f'execution_source = "{report.execution_source}"\n'
-        f'host = "{report.host}"\n'
-        f'transport = "{report.transport}"\n\n'
-        "[rpc]\n"
+        f"{prov}\n[rpc]\n"
         f'service_id = "0x{report.service_id:08x}"\n'
         f'response_id = "0x{report.response_id:08x}"\n'
-        f"status = {report.status}\n"
-        f"detail = {report.detail}\n"
+        f"status = {report.status}\ndetail = {report.detail}\n"
     )

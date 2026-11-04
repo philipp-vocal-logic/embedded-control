@@ -144,15 +144,29 @@ def parse_image(raw: bytes) -> Image:
     return Image(machine, entry, segments)
 
 
-def _check_vector_table(image: Image, region: Region) -> list[str]:
+def _in_segments(image: Image, address: int) -> bool:
+    return any(s.address <= address < s.end for s in image.segments)
+
+
+def parse_sram_start_vector(image: Image, spec: FamilySpec) -> StartVector:
+    """Return where execution starts after an SRAM load (Cortex-M: from the vector table)."""
+    if spec.machine != EM_ARM:
+        return StartVector(None, None, image.entry)
+    lowest = min(image.segments, key=lambda s: s.address)
+    stack_pointer, reset = struct.unpack_from("<II", lowest.content)
+    return StartVector(lowest.address, stack_pointer, reset & ~1)
+
+
+def _check_vector_table(image: Image, spec: FamilySpec, region: Region) -> list[str]:
     lowest = min(image.segments, key=lambda s: s.address)
     if len(lowest.content) < 8:
         return ["SRAM image does not start with a Cortex-M vector table"]
-    stack_pointer, reset = struct.unpack_from("<II", lowest.content)
+    vector = parse_sram_start_vector(image, spec)
+    reset = struct.unpack_from("<I", lowest.content, 4)[0]
     violations = []
-    if not region.start < stack_pointer <= region.end:
-        violations.append(f"initial stack pointer 0x{stack_pointer:08x} is outside sram")
-    if not any(s.address <= (reset & ~1) < s.end for s in image.segments):
+    if vector.stack_pointer is not None and not region.start < vector.stack_pointer <= region.end:
+        violations.append(f"initial stack pointer 0x{vector.stack_pointer:08x} is outside sram")
+    if not _in_segments(image, vector.program_counter):
         violations.append(f"reset vector 0x{reset:08x} is not inside a loaded segment")
     return violations
 
@@ -164,7 +178,7 @@ def _check_start(image: Image, spec: FamilySpec, region: Region, memory: str) ->
         violation = boot_check(head)
         return [violation] if violation else []
     if memory == "sram" and spec.machine == EM_ARM:
-        return _check_vector_table(image, region)
+        return _check_vector_table(image, spec, region)
     return []
 
 
@@ -180,18 +194,9 @@ def check_image(image: Image, spec: FamilySpec, region: Region, memory: str) -> 
         for s in image.segments
         if not (region.start <= s.address and s.end <= region.end)
     ]
-    if not any(s.address <= image.entry < s.end for s in image.segments):
+    if not _in_segments(image, image.entry):
         violations.append(f"entry 0x{image.entry:08x} is not inside a loaded segment")
     return violations or _check_start(image, spec, region, memory)
-
-
-def parse_sram_start_vector(image: Image, spec: FamilySpec) -> StartVector:
-    """Return where execution starts after an SRAM load (Cortex-M: from the vector table)."""
-    if spec.machine != EM_ARM:
-        return StartVector(None, None, image.entry)
-    lowest = min(image.segments, key=lambda s: s.address)
-    stack_pointer, reset = struct.unpack_from("<II", lowest.content)
-    return StartVector(lowest.address, stack_pointer, reset & ~1)
 
 
 def _check_image_file(
@@ -223,8 +228,7 @@ def check_target(
     board = load_board(board_path, require_wiring=image_path is None)
     profile = load_capability_profile(profile_path or default_profile_path(board.family))
     require_real_hardware(profile)
-    family = board.family or profile.family
-    spec = FAMILY_SPECS[family]
+    spec = FAMILY_SPECS[board.family]
     violations = [f"{board_path} [ERR_CAPABILITY]: {v}" for v in check_wiring(profile, board)]
     if image_path is None or memory is None:
         return CheckedTarget(board, spec, b"", None, tuple(violations))

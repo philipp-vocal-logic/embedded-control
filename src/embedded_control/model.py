@@ -1,4 +1,4 @@
-"""Domain models, silicon family specifications, ELF32 symbol lookup, and wiring rules."""
+"""Domain models, silicon family specifications, ELF32 constants, and wiring rules."""
 
 from __future__ import annotations
 

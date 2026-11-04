@@ -1,4 +1,4 @@
-"""SSH subprocess transport, OpenOCD & UART command builders, and memory/ELF symbol parsers."""
+"""SSH subprocess transport, OpenOCD & UART command builders, and OpenOCD mdw parsers."""
 
 from __future__ import annotations
 
@@ -90,6 +90,18 @@ def build_openocd_command(
     )
 
 
+def run_openocd(
+    spec: FamilySpec,
+    probe_serial: str,
+    host: str,
+    actions: Sequence[str],
+    runner: CommandRunner = run_ssh_command,
+) -> str:
+    """Build and execute a stateless OpenOCD command over SSH, returning decoded output."""
+    remote = build_openocd_command(spec, probe_serial, actions)
+    return run_checked_ssh(runner, build_ssh_argv(host, remote)).decode(errors="replace")
+
+
 def build_uart_command(
     device: str, baud: int, byte_count: int, timeout_ms: int, write: bool
 ) -> str:
@@ -116,22 +128,22 @@ def collect_memory_history(openocd_output: str) -> dict[int, list[int]]:
     return history
 
 
+def read_ints(openocd_output: str, base_address: int, word_count: int) -> list[int]:
+    """Return initial 32-bit integer values dumped by OpenOCD mdw starting at base_address."""
+    if word_count < 1:
+        raise ValueError("'word_count' must be >= 1")
+    history = collect_memory_history(openocd_output)
+    try:
+        return [history[base_address + 4 * index][0] for index in range(word_count)]
+    except KeyError as error:
+        raise ProbeError(f"OpenOCD memory read missing word at 0x{error.args[0]:08x}") from None
+
+
 def parse_memory_words(
     openocd_output: str, base_address: int, word_count: int
 ) -> tuple[MemoryWord, ...]:
     """Extract initial 32-bit words dumped by OpenOCD mdw starting at base_address."""
-    if word_count < 1:
-        raise ValueError("'word_count' must be >= 1")
-    history = collect_memory_history(openocd_output)
-    result: list[MemoryWord] = []
-    for index in range(word_count):
-        target_addr = base_address + 4 * index
-        if target_addr not in history:
-            raise ProbeError(f"OpenOCD memory read missing word at 0x{target_addr:08x}")
-        result.append(MemoryWord(f"0x{target_addr:08x}", f"0x{history[target_addr][0]:08x}"))
-    return tuple(result)
-
-
-def read_ints(openocd_output: str, base_address: int, word_count: int) -> list[int]:
-    """Return initial 32-bit integer values dumped by OpenOCD mdw starting at base_address."""
-    return [int(w.word, 16) for w in parse_memory_words(openocd_output, base_address, word_count)]
+    return tuple(
+        MemoryWord(f"0x{base_address + 4 * index:08x}", f"0x{word:08x}")
+        for index, word in enumerate(read_ints(openocd_output, base_address, word_count))
+    )

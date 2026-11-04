@@ -28,7 +28,7 @@ ERROR_TAGS = (
 )
 
 
-def _add_dlt(subcommand: argparse.ArgumentParser, is_rpc: bool) -> None:
+def _add_dlt_common(subcommand: argparse.ArgumentParser) -> None:
     subcommand.add_argument("--transport", choices=("sram", "uart"), default="sram")
     subcommand.add_argument("--host", required=True)
     subcommand.add_argument("--board", type=Path)
@@ -36,15 +36,6 @@ def _add_dlt(subcommand: argparse.ArgumentParser, is_rpc: bool) -> None:
     subcommand.add_argument("--device", default="/dev/ttyACM0")
     subcommand.add_argument("--baud", type=int, default=115200)
     subcommand.add_argument("--timeout-ms", type=int, default=1000)
-    if not is_rpc:
-        subcommand.add_argument("--symbol", default="trace_ringbuffer")
-        subcommand.add_argument("--limit", type=int, default=1)
-        return
-    subcommand.add_argument("--service", required=True)
-    subcommand.add_argument("--args", nargs="*", type=int, default=())
-    subcommand.add_argument("--wait-ms", type=int, default=50)
-    subcommand.add_argument("--trace-symbol", default="trace_ringbuffer")
-    subcommand.add_argument("--rpc-symbol", default="rpc_ringbuffer")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -61,16 +52,28 @@ def build_parser() -> argparse.ArgumentParser:
     dbg.add_argument("--host", required=True)
     dbg.add_argument("--read-address", required=True, type=lambda s: int(s, 0))
     dbg.add_argument("--word-count", type=int, default=1)
-    for name in ("check", "load"):
-        subcommand = sub.add_parser(name)
-        subcommand.add_argument("--board", required=True, type=Path)
-        subcommand.add_argument("--profile", type=Path)
-        subcommand.add_argument("--image", required=(name == "load"), type=Path)
-        subcommand.add_argument("--memory", required=(name == "load"), choices=("flash", "sram"))
-        if name == "load":
-            subcommand.add_argument("--host", required=True)
-    _add_dlt(sub.add_parser("trace"), is_rpc=False)
-    _add_dlt(sub.add_parser("rpc"), is_rpc=True)
+    chk = sub.add_parser("check")
+    chk.add_argument("--board", required=True, type=Path)
+    chk.add_argument("--profile", type=Path)
+    chk.add_argument("--image", type=Path)
+    chk.add_argument("--memory", choices=("flash", "sram"))
+    ldr = sub.add_parser("load")
+    ldr.add_argument("--board", required=True, type=Path)
+    ldr.add_argument("--profile", type=Path)
+    ldr.add_argument("--image", required=True, type=Path)
+    ldr.add_argument("--memory", required=True, choices=("flash", "sram"))
+    ldr.add_argument("--host", required=True)
+    trc = sub.add_parser("trace")
+    _add_dlt_common(trc)
+    trc.add_argument("--symbol", default="trace_ringbuffer")
+    trc.add_argument("--limit", type=int, default=1)
+    rpc = sub.add_parser("rpc")
+    _add_dlt_common(rpc)
+    rpc.add_argument("--service", required=True)
+    rpc.add_argument("--args", nargs="*", type=int, default=())
+    rpc.add_argument("--wait-ms", type=int, default=50)
+    rpc.add_argument("--trace-symbol", default="trace_ringbuffer")
+    rpc.add_argument("--rpc-symbol", default="rpc_ringbuffer")
     return parser
 
 
@@ -149,8 +152,9 @@ def _dispatch(args: argparse.Namespace, context: str, runner: CommandRunner) -> 
     if args.command in ("discover", "extract", "debug"):
         return _run_evaluator(args, runner)
     if args.command in ("check", "load"):
-        kw = {"profile_path": args.profile, "image_path": args.image, "memory": args.memory}
-        checked = check_target(args.board, **kw)
+        checked = check_target(
+            args.board, profile_path=args.profile, image_path=args.image, memory=args.memory
+        )
         for violation in checked.violations:
             print(violation)
         if not checked.violations and args.command == "load":

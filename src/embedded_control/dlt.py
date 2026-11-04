@@ -8,8 +8,13 @@ from pathlib import Path
 
 from embedded_control.config import load_board
 from embedded_control.model import (
+    DLT_RINGBUFFER_BYTES,
     DLT_RPC_RESPONSE_ID,
+    ELF_HEADER,
     FAMILY_SPECS,
+    SECTION_HEADER,
+    SHT_SYMTAB,
+    SYMBOL_ENTRY,
     DltPacket,
     ProtocolError,
     RingbufferState,
@@ -18,19 +23,19 @@ from embedded_control.model import (
 )
 from embedded_control.probe import (
     CommandRunner,
-    build_openocd_command,
     build_ssh_argv,
     build_uart_command,
     read_ints,
     resolve_execution_source,
     run_checked_ssh,
+    run_openocd,
     run_ssh_command,
 )
 
 DLT_SERIAL_MAGIC, DLT_HTYP_STANDARD = b"DLS\x01", 0x35
 DLT_HEADER_BYTES, DLT_MIN_PACKET_BYTES, DLT_MAX_ARGUMENTS = 22, 26, 4
 DLT_TICKS_PER_MS = 10
-DLT_RINGBUFFER_BYTES, DLT_RINGBUFFER_MAX_SLOTS, DLT_RINGBUFFER_SLOT_BYTES = 1452, 32, 44
+DLT_RINGBUFFER_MAX_SLOTS, DLT_RINGBUFFER_SLOT_BYTES = 32, 44
 DLT_RINGBUFFER_HEADER_WORDS, DLT_RINGBUFFER_TOTAL_WORDS = 11, 363
 DEFAULT_ECU, DEFAULT_APP, DEFAULT_CTX = b"ECU1", b"APP1", b"STAT"
 MAX_FRAME_BYTES = len(DLT_SERIAL_MAGIC) + DLT_HEADER_BYTES + 4 + 4 * DLT_MAX_ARGUMENTS
@@ -38,10 +43,6 @@ MAX_FRAME_BYTES = len(DLT_SERIAL_MAGIC) + DLT_HEADER_BYTES + 4 + 4 * DLT_MAX_ARG
 SERVICE_ALIASES: dict[str, int] = {"switch-mode": 0x0301, "set-flag": 0x0302}
 SEVERITY_NAMES = ("", "FATAL", "ERROR", "WARN", "INFO", "DEBUG", "VERBOSE")
 PACKET_HEADER = struct.Struct(">BBH4sIBB4s4s")
-ELF_HEADER = struct.Struct("<16sHHIIIIIHHHHHH")
-SECTION_HEADER = struct.Struct("<IIIIIIIIII")
-SYMBOL_ENTRY = struct.Struct("<IIIBBH")
-SHT_SYMTAB = 2
 
 
 def encode_packet(
@@ -115,7 +116,7 @@ def unpack_ringbuffer(words: Sequence[int]) -> RingbufferState:
     """Reconstruct a dlt_ringbuffer and its chronological packets from 363 32-bit words."""
     if len(words) != DLT_RINGBUFFER_TOTAL_WORDS:
         raise ProtocolError(f"expected {DLT_RINGBUFFER_TOTAL_WORDS} words, got {len(words)}")
-    raw = b"".join(struct.pack("<I", w & 0xFFFFFFFF) for w in words)
+    raw = struct.pack(f"<{DLT_RINGBUFFER_TOTAL_WORDS}I", *(w & 0xFFFFFFFF for w in words))
     writes, overwrites, capacity, head, tail, count = _unpack_ring_header(raw)
     packets: list[DltPacket] = []
     for step in range(count):
@@ -136,21 +137,24 @@ def plan_ringbuffer_push(
         or not 0 < len(packet) <= DLT_RINGBUFFER_SLOT_BYTES
     ):
         raise ValueError("invalid header_words or packet length for SRAM ringbuffer push")
-    raw = bytearray(b"".join(struct.pack("<I", w & 0xFFFFFFFF) for w in header_words))
+    raw = bytearray(struct.pack("<11I", *(w & 0xFFFFFFFF for w in header_words)))
     writes, overwrites, capacity, head, tail, count = _unpack_ring_header(raw)
     padded = packet.ljust(DLT_RINGBUFFER_SLOT_BYTES, b"\x00")
-    slot_base = base_address + 44 + tail * 44
+    slot_base = base_address + 44 + tail * DLT_RINGBUFFER_SLOT_BYTES
     slot_writes = [
-        (slot_base + 4 * i, struct.unpack_from("<I", padded, 4 * i)[0]) for i in range(11)
+        (slot_base + 4 * index, word) for index, word in enumerate(struct.unpack("<11I", padded))
     ]
-    raw[12 + tail], len_index, full = len(packet), 3 + (tail // 4), count >= capacity
-    new_head, new_count = ((head + 1) % capacity if full else head), (count if full else count + 1)
+    full = count >= capacity
+    new_head = (head + 1) % capacity if full else head
+    new_count = count if full else count + 1
     new_over = (overwrites + 1) & 0xFFFFFFFF if full else overwrites
-    meta = capacity | (new_head << 8) | (((tail + 1) % capacity) << 16) | (new_count << 24)
+    raw[8:12] = bytes((capacity, new_head, (tail + 1) % capacity, new_count))
+    raw[12 + tail] = len(packet)
+    len_index = 3 + (tail // 4)
     len_word = (base_address + 4 * len_index, struct.unpack_from("<I", raw, 4 * len_index)[0])
     hdr_writes = (
         (base_address + 4, new_over),
-        (base_address + 8, meta),
+        (base_address + 8, struct.unpack_from("<I", raw, 8)[0]),
         (base_address, (writes + 1) & 0xFFFFFFFF),
     )
     return (*slot_writes, len_word, *hdr_writes)
@@ -170,9 +174,10 @@ def _extract_symtab(raw: bytes) -> tuple[bytes, bytes]:
         raise ValueError("not a 32-bit little-endian ELF image")
     fields = ELF_HEADER.unpack_from(raw)
     shoff, shentsize, shnum = fields[6], fields[11], fields[12]
-    if shnum == 0 or shentsize != SECTION_HEADER.size or shoff + shnum * shentsize > len(raw):
+    table_end = shoff + shnum * shentsize
+    if shnum == 0 or shentsize != SECTION_HEADER.size or table_end > len(raw):
         raise ValueError("ELF section header table is missing or truncated")
-    sections = [SECTION_HEADER.unpack_from(raw, shoff + i * shentsize) for i in range(shnum)]
+    sections = list(SECTION_HEADER.iter_unpack(raw[shoff:table_end]))
     for _, sh_type, _, _, sh_off, sh_size, sh_link, *_ in sections:
         if sh_type == SHT_SYMTAB and 0 <= sh_link < len(sections):
             string_offset, string_size = sections[sh_link][4], sections[sh_link][5]
@@ -184,10 +189,10 @@ def parse_elf_symbol(raw_elf: bytes, symbol_name: str) -> int:
     """Return the address of a dlt_ringbuffer symbol in a 32-bit little-endian ELF."""
     symtab, strtab = _extract_symtab(raw_elf)
     target = symbol_name.encode("ascii") + b"\x00"
+    usable = symtab[: len(symtab) - (len(symtab) % SYMBOL_ENTRY.size)]
     matches = [
         (addr, size)
-        for off in range(0, len(symtab) - (len(symtab) % SYMBOL_ENTRY.size), SYMBOL_ENTRY.size)
-        for name_off, addr, size, *_ in (SYMBOL_ENTRY.unpack_from(symtab, off),)
+        for name_off, addr, size, *_ in SYMBOL_ENTRY.iter_unpack(usable)
         if addr != 0 and strtab[name_off : name_off + len(target)] == target
     ]
     if len(matches) != 1 or matches[0][1] not in (0, DLT_RINGBUFFER_BYTES):
@@ -203,12 +208,11 @@ def trace_sram(
     runner: CommandRunner = run_ssh_command,
 ) -> TraceReport:
     """Read and decode an SRAM dlt_ringbuffer via OpenOCD over SSH."""
-    board, spec = load_board(board_path), FAMILY_SPECS[load_board(board_path).family]
+    board = load_board(board_path)
+    spec = FAMILY_SPECS[board.family]
     ring_address = parse_elf_symbol(image_path.read_bytes(), symbol)
-    remote = build_openocd_command(
-        spec, board.probe_serial, (f"mdw 0x{ring_address:08x} {DLT_RINGBUFFER_TOTAL_WORDS}",)
-    )
-    output = run_checked_ssh(runner, build_ssh_argv(host, remote)).decode(errors="replace")
+    actions = (f"mdw 0x{ring_address:08x} {DLT_RINGBUFFER_TOTAL_WORDS}",)
+    output = run_openocd(spec, board.probe_serial, host, actions, runner)
     ring = unpack_ringbuffer(read_ints(output, ring_address, DLT_RINGBUFFER_TOTAL_WORDS))
     return TraceReport(resolve_execution_source(runner), host.strip(), "sram", ring, ring.packets)
 
@@ -241,12 +245,11 @@ def rpc_sram(
         parse_elf_symbol(elf_bytes, trace_symbol),
         parse_elf_symbol(elf_bytes, rpc_symbol),
     )
-    pre_command = build_openocd_command(
-        spec,
-        board.probe_serial,
-        (f"mdw 0x{rpc_addr:08x} {DLT_RINGBUFFER_HEADER_WORDS}", f"mdw 0x{trace_addr:08x} 1"),
+    pre_actions = (
+        f"mdw 0x{rpc_addr:08x} {DLT_RINGBUFFER_HEADER_WORDS}",
+        f"mdw 0x{trace_addr:08x} 1",
     )
-    pre_out = run_checked_ssh(runner, build_ssh_argv(host, pre_command)).decode(errors="replace")
+    pre_out = run_openocd(spec, board.probe_serial, host, pre_actions, runner)
     rpc_header = read_ints(pre_out, rpc_addr, DLT_RINGBUFFER_HEADER_WORDS)
     before_writes = read_ints(pre_out, trace_addr, 1)[0]
     writes = plan_ringbuffer_push(rpc_header, encode_packet(service_id, arguments), rpc_addr)
@@ -258,8 +261,7 @@ def rpc_sram(
         f"mdw 0x{rpc_addr:08x} 3",
         f"mdw 0x{trace_addr:08x} {DLT_RINGBUFFER_TOTAL_WORDS}",
     )
-    post_command = build_openocd_command(spec, board.probe_serial, post_actions)
-    post_out = run_checked_ssh(runner, build_ssh_argv(host, post_command)).decode(errors="replace")
+    post_out = run_openocd(spec, board.probe_serial, host, post_actions, runner)
     inbox_count = (read_ints(post_out, rpc_addr, 3)[2] >> 24) & 0xFF
     ring = unpack_ringbuffer(read_ints(post_out, trace_addr, DLT_RINGBUFFER_TOTAL_WORDS))
     if inbox_count != 0 or ring.write_count <= before_writes:

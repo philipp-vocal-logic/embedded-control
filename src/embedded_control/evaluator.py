@@ -19,14 +19,13 @@ from embedded_control.model import (
 from embedded_control.probe import (
     REGISTER_PATTERN,
     CommandRunner,
-    build_openocd_command,
     build_ssh_argv,
     collect_memory_history,
     parse_memory_words,
     read_ints,
     resolve_execution_source,
-    resolve_family_spec,
     run_checked_ssh,
+    run_openocd,
     run_ssh_command,
 )
 
@@ -199,15 +198,15 @@ def extract_capability_profile(
 ) -> CapabilityProfile:
     """Interrogate real silicon via OpenOCD over SSH and return a verified CapabilityProfile."""
     board = load_board(board_path)
-    spec = resolve_family_spec(board.family)
-    remote = build_openocd_command(spec, board.probe_serial, _build_extract_actions(spec))
-    output = run_checked_ssh(runner, build_ssh_argv(host, remote)).decode(errors="replace")
+    spec = FAMILY_SPECS[board.family]
+    output = run_openocd(spec, board.probe_serial, host, _build_extract_actions(spec), runner)
     transport, debug_id = _parse_debug_telemetry(output, spec)
     core, breakpoints, watchpoints = _parse_core_telemetry(output)
-    chip_word = parse_memory_words(output, spec.chip_register_address, 1)[0].word
+    chip_word = f"0x{read_ints(output, spec.chip_register_address, 1)[0]:08x}"
     _check_chip_identifier(spec, chip_word)
-    sram_addr = parse_memory_words(output, spec.sram_probe_address, 1)[0].address
-    gpio_addr = parse_memory_words(output, spec.gpio_probe_address, 1)[0].address
+    read_ints(output, spec.sram_probe_address, 1)
+    sram_addr = f"0x{spec.sram_probe_address:08x}"
+    gpio_addr = f"0x{spec.gpio_probe_address:08x}"
     pin_count = _parse_verified_pin_count(output, spec)
     pull_up, pull_down = _parse_verified_pulls(output, spec)
     meta = (resolve_execution_source(runner), host.strip(), board.probe_serial, spec.family)
@@ -228,10 +227,9 @@ def debug_target(
     if word_count < 1 or word_count > 64:
         raise ValueError("'word_count' must be in 1..64")
     board = load_board(board_path)
-    spec = resolve_family_spec(board.family)
+    spec = FAMILY_SPECS[board.family]
     actions = ("reg pc", "reg sp", f"mdw 0x{read_address:08x} {word_count}")
-    remote = build_openocd_command(spec, board.probe_serial, actions)
-    output = run_checked_ssh(runner, build_ssh_argv(host, remote)).decode(errors="replace")
+    output = run_openocd(spec, board.probe_serial, host, actions, runner)
     registers = {name: f"0x{int(word, 16):08x}" for name, word in REGISTER_PATTERN.findall(output)}
     if "pc" not in registers or "sp" not in registers:
         raise ProbeError("OpenOCD output missing pc or sp register readout")
