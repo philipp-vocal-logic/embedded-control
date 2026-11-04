@@ -1,0 +1,64 @@
+[[rules]]
+files = ["src/**/*.py"]
+forbid = [
+    "^\\s*(from|import)\\s+(pytest|tests|tokenize)\\b",
+    "^\\s*from\\s+(\\.|embedded_control\\s+import\\b)",
+]
+fix = "Use 'from embedded_control.<module> import ...' and keep src free of test or tokenize dependencies."
+
+[[rules]]
+files = ["src/embedded_control/model.py"]
+max_lines = 300
+forbid = [
+    "^\\s*(from|import)\\s+embedded_control\\.(cli|evaluator|loader|dlt|probe|config)\\b",
+    "^\\s*(from|import)\\s+(os|sys|argparse|tomllib|subprocess|pathlib)\\b",
+    "^[^#]*\\bprint\\s*\\(",
+]
+fix = "Import direction is cli -> {evaluator,loader,dlt} -> probe -> config -> model. Keep model.py pure and free of IO, CLI, config loading, and printing."
+
+[[rules]]
+files = ["src/embedded_control/config.py"]
+max_lines = 300
+forbid = [
+    "^\\s*(from|import)\\s+embedded_control\\.(cli|evaluator|loader|dlt|probe)\\b",
+    "^\\s*(from|import)\\s+(sys|argparse|subprocess)\\b",
+    "^[^#]*\\bprint\\s*\\(",
+]
+fix = "Import direction is cli -> {evaluator,loader,dlt} -> probe -> config -> model. Keep config.py limited to TOML parsing and formatting."
+
+[[rules]]
+files = ["src/embedded_control/probe.py"]
+max_lines = 220
+forbid = [
+    "^\\s*(from|import)\\s+embedded_control\\.(cli|evaluator|loader|dlt)\\b",
+    "^\\s*(from|import)\\s+(sys|argparse|tomllib)\\b",
+    "^[^#]*\\bprint\\s*\\(",
+]
+fix = "Import direction is cli -> {evaluator,loader,dlt} -> probe -> config -> model. Keep probe.py free of domain commands, CLI, and printing."
+
+[[rules]]
+files = [
+    "src/embedded_control/evaluator.py",
+    "src/embedded_control/loader.py",
+    "src/embedded_control/dlt.py",
+]
+max_lines = 350
+forbid = [
+    "^\\s*(from|import)\\s+embedded_control\\.(cli|evaluator|loader|dlt)\\b",
+    "^\\s*(from|import)\\s+(sys|argparse|subprocess)\\b",
+    "^[^#]*\\bprint\\s*\\(",
+]
+fix = "Import direction is cli -> {evaluator,loader,dlt} -> probe -> config -> model. Keep domain modules independent of each other, CLI, subprocess, and printing."
+
+[[rules]]
+files = ["src/embedded_control/cli.py"]
+max_lines = 200
+forbid = [
+    "^\\s*(from|import)\\s+(re|tomllib|subprocess|fnmatch|struct)\\b",
+]
+fix = "Keep cli.py as a thin entrypoint that delegates execution to evaluator, loader, and dlt."
+
+[[rules]]
+files = ["tests/**/*.py"]
+max_lines = 350
+fix = "Keep test modules concise and atomic."
