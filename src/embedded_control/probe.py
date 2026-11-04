@@ -1,4 +1,4 @@
-"""SSH subprocess transport, OpenOCD & UART command builders, and OpenOCD mdw parsers."""
+"""SSH subprocess transport, OpenOCD & UART command builders, and OpenOCD output parsers."""
 
 from __future__ import annotations
 
@@ -9,19 +9,18 @@ from collections.abc import Callable, Sequence
 
 from embedded_control.model import (
     DEVICE_PATTERN,
-    FAMILY_SPECS,
     MOCKUP_SOURCE,
     REAL_HARDWARE_SOURCE,
-    TOKEN_PATTERN,
     FamilySpec,
     MemoryWord,
     ProbeError,
+    validate_token,
 )
 
 CommandRunner = Callable[[Sequence[str], bytes], tuple[int, bytes]]
 
 MDW_LINE_PATTERN = re.compile(r"^(0x[0-9a-fA-F]{8}):\s+((?:[0-9a-fA-F]{8}\s*)+)", re.MULTILINE)
-REGISTER_PATTERN = re.compile(r"^(pc|sp)\s+\(/32\):\s+(0x[0-9a-fA-F]{8})", re.MULTILINE)
+REGISTER_PATTERN = re.compile(r"^([a-z0-9_]+)\s+\(/32\):\s+(0x[0-9a-fA-F]{8})", re.MULTILINE)
 
 
 def run_ssh_command(argv: Sequence[str], stdin: bytes = b"") -> tuple[int, bytes]:
@@ -51,21 +50,6 @@ def run_checked_ssh(runner: CommandRunner, argv: Sequence[str], stdin: bytes = b
 def resolve_execution_source(runner: CommandRunner) -> str:
     """Return REAL_HARDWARE only for the genuine SSH subprocess runner, else MOCKUP."""
     return REAL_HARDWARE_SOURCE if runner is run_ssh_command else MOCKUP_SOURCE
-
-
-def validate_token(label: str, token: str, pattern: re.Pattern[str] = TOKEN_PATTERN) -> str:
-    """Ensure host, probe_serial, or device token matches the safe character pattern."""
-    cleaned = token.strip()
-    if pattern.match(cleaned) is None:
-        raise ValueError(f"'{label}' must match {pattern.pattern}: '{token}'")
-    return cleaned
-
-
-def resolve_family_spec(family: str) -> FamilySpec:
-    """Return the FamilySpec for a supported silicon family or raise ValueError."""
-    if family not in FAMILY_SPECS:
-        raise ValueError(f"unsupported family '{family}'; expected one of {sorted(FAMILY_SPECS)}")
-    return FAMILY_SPECS[family]
 
 
 def build_ssh_argv(host: str, remote_command: str) -> list[str]:
@@ -118,6 +102,11 @@ def build_uart_command(
     return f"{stty} && {tx}({rx})"
 
 
+def read_registers(openocd_output: str) -> dict[str, int]:
+    """Extract 32-bit register readouts (<name> (/32): 0x<hex>) from OpenOCD output."""
+    return {name: int(word, 16) for name, word in REGISTER_PATTERN.findall(openocd_output)}
+
+
 def collect_memory_history(openocd_output: str) -> dict[int, list[int]]:
     """Collect all 32-bit words emitted by OpenOCD mdw lines keyed by byte address."""
     history: dict[int, list[int]] = {}
@@ -144,6 +133,6 @@ def parse_memory_words(
 ) -> tuple[MemoryWord, ...]:
     """Extract initial 32-bit words dumped by OpenOCD mdw starting at base_address."""
     return tuple(
-        MemoryWord(f"0x{base_address + 4 * index:08x}", f"0x{word:08x}")
+        MemoryWord(base_address + 4 * index, word)
         for index, word in enumerate(read_ints(openocd_output, base_address, word_count))
     )

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from embedded_control.config import load_board
 from embedded_control.model import (
+    EM_RISCV,
     FAMILY_SPECS,
     TOKEN_PATTERN,
     CapabilityProfile,
@@ -17,12 +18,12 @@ from embedded_control.model import (
     ProbeError,
 )
 from embedded_control.probe import (
-    REGISTER_PATTERN,
     CommandRunner,
     build_ssh_argv,
     collect_memory_history,
     parse_memory_words,
     read_ints,
+    read_registers,
     resolve_execution_source,
     run_checked_ssh,
     run_openocd,
@@ -47,7 +48,6 @@ CORTEX_CORE_PATTERN = re.compile(
     r"target has (\d+) breakpoints, (\d+) watchpoints"
 )
 RISCV_CORE_PATTERN = re.compile(r"Examined RISC-V core[\s\S]*?Found (\d+) triggers")
-TDATA1_PATTERN = re.compile(r"^tdata1\s+\(/32\):\s+(0x[0-9a-fA-F]{8})", re.MULTILINE)
 
 
 def _parse_probe_line(line: str) -> DiscoveredProbe | None:
@@ -78,16 +78,16 @@ def _parse_core_telemetry(openocd_output: str) -> tuple[str, int, int]:
         core = "cortex-m0plus" if cortex_match.group(1) == "Cortex-M0+" else "cortex-m33"
         return core, int(cortex_match.group(2)), int(cortex_match.group(3))
     riscv_match = RISCV_CORE_PATTERN.search(openocd_output)
-    tdata1_match = TDATA1_PATTERN.search(openocd_output)
-    if riscv_match is not None and tdata1_match is not None:
+    tdata1 = read_registers(openocd_output).get("tdata1")
+    if riscv_match is not None and tdata1 is not None:
         triggers = int(riscv_match.group(1))
-        if triggers < 1 or ((int(tdata1_match.group(1), 16) >> 28) & 0xF) != 2:
+        if triggers < 1 or ((tdata1 >> 28) & 0xF) != 2:
             raise ProbeError("RISC-V trigger module did not report type-2 mcontrol triggers")
         return "riscv32", triggers, triggers
     raise ProbeError("OpenOCD output missing processor core and verified breakpoint telemetry")
 
 
-def _parse_debug_telemetry(openocd_output: str, spec: FamilySpec) -> tuple[str, str]:
+def _parse_debug_telemetry(openocd_output: str, spec: FamilySpec) -> tuple[str, int]:
     match = DPIDR_OR_TAP_PATTERN.search(openocd_output)
     if match is None:
         raise ProbeError("OpenOCD output missing SWD DPIDR or JTAG TAP debug_identifier")
@@ -95,21 +95,20 @@ def _parse_debug_telemetry(openocd_output: str, spec: FamilySpec) -> tuple[str, 
     debug_word = int(match.group(2), 16)
     if transport != spec.expected_transport or debug_word != spec.expected_debug_id:
         raise ProbeError(f"debug_identifier 0x{debug_word:08x}/{transport} mismatch")
-    return transport, f"0x{debug_word:08x}"
+    return transport, debug_word
 
 
-def _check_chip_identifier(spec: FamilySpec, chip_word: str) -> None:
-    numeric = int(chip_word, 16)
-    if numeric == 0:
+def _check_chip_identifier(spec: FamilySpec, chip_word: int) -> None:
+    if chip_word == 0:
         raise ProbeError(
             f"chip_identifier register at 0x{spec.chip_register_address:08x} returned 0x00000000"
         )
     rp_parts = {"rp2040": 2, "rp2350": 4}
     if spec.family in rp_parts:
-        if (numeric & 0xFFF) != 0x927 or ((numeric >> 12) & 0xFFFF) != rp_parts[spec.family]:
-            raise ProbeError(f"{spec.family} SYSINFO_CHIP_ID mismatch: {chip_word}")
-    elif ((numeric >> 18) & 0x3F) == 0:
-        raise ProbeError(f"ESP32-C6 EFUSE wafer version register invalid: {chip_word}")
+        if (chip_word & 0xFFF) != 0x927 or ((chip_word >> 12) & 0xFFFF) != rp_parts[spec.family]:
+            raise ProbeError(f"{spec.family} SYSINFO_CHIP_ID mismatch: 0x{chip_word:08x}")
+    elif ((chip_word >> 18) & 0x3F) == 0:
+        raise ProbeError(f"ESP32-C6 EFUSE wafer version register invalid: 0x{chip_word:08x}")
 
 
 def _parse_rp_pin_count(openocd_output: str, spec: FamilySpec) -> int:
@@ -130,7 +129,7 @@ def _parse_rp_pin_count(openocd_output: str, spec: FamilySpec) -> int:
 
 
 def _parse_verified_pin_count(openocd_output: str, spec: FamilySpec) -> int:
-    if spec.family != "esp32c6":
+    if spec.machine != EM_RISCV:
         return _parse_rp_pin_count(openocd_output, spec)
     pads = read_ints(openocd_output, spec.gpio_probe_address, 32)
     date_word = read_ints(openocd_output, spec.gpio_probe_address + 0xFC, 1)[0]
@@ -148,7 +147,7 @@ def _parse_verified_pulls(openocd_output: str, spec: FamilySpec) -> tuple[bool, 
     if len(history) < 3:
         raise ProbeError(f"OpenOCD output missing active pull probe readouts at 0x{pad0_addr:08x}")
     both = up_mask | down_mask
-    return (history[1] & both) == up_mask, (history[2] & both) == down_mask
+    return (history[-2] & both) == up_mask, (history[-1] & both) == down_mask
 
 
 def _build_rp_extract_head(spec: FamilySpec, rst_addr: int, rst_mask: int) -> tuple[str, ...]:
@@ -166,7 +165,7 @@ def _build_rp_extract_head(spec: FamilySpec, rst_addr: int, rst_mask: int) -> tu
 def _build_extract_actions(spec: FamilySpec) -> tuple[str, ...]:
     pad0, (up_mask, down_mask) = spec.gpio_probe_address + 4, spec.pull_masks
     both, gpio_b, chip_b = up_mask | down_mask, spec.gpio_probe_address, spec.chip_register_address
-    if spec.reset_pads_target is None:
+    if spec.machine == EM_RISCV or spec.reset_pads_target is None:
         head = (
             "riscv info",
             "reg tdata1",
@@ -202,16 +201,28 @@ def extract_capability_profile(
     output = run_openocd(spec, board.probe_serial, host, _build_extract_actions(spec), runner)
     transport, debug_id = _parse_debug_telemetry(output, spec)
     core, breakpoints, watchpoints = _parse_core_telemetry(output)
-    chip_word = f"0x{read_ints(output, spec.chip_register_address, 1)[0]:08x}"
+    chip_word = read_ints(output, spec.chip_register_address, 1)[0]
     _check_chip_identifier(spec, chip_word)
     read_ints(output, spec.sram_probe_address, 1)
-    sram_addr = f"0x{spec.sram_probe_address:08x}"
-    gpio_addr = f"0x{spec.gpio_probe_address:08x}"
     pin_count = _parse_verified_pin_count(output, spec)
     pull_up, pull_down = _parse_verified_pulls(output, spec)
-    meta = (resolve_execution_source(runner), host.strip(), board.probe_serial, spec.family)
-    dbg = (core, chip_word, debug_id, transport, breakpoints, watchpoints)
-    return CapabilityProfile(*meta, *dbg, sram_addr, gpio_addr, pin_count, pull_up, pull_down)
+    return CapabilityProfile(
+        resolve_execution_source(runner),
+        host.strip(),
+        board.probe_serial,
+        spec.family,
+        core,
+        chip_word,
+        debug_id,
+        transport,
+        breakpoints,
+        watchpoints,
+        spec.sram_probe_address,
+        spec.gpio_probe_address,
+        pin_count,
+        pull_up,
+        pull_down,
+    )
 
 
 def debug_target(
@@ -230,9 +241,16 @@ def debug_target(
     spec = FAMILY_SPECS[board.family]
     actions = ("reg pc", "reg sp", f"mdw 0x{read_address:08x} {word_count}")
     output = run_openocd(spec, board.probe_serial, host, actions, runner)
-    registers = {name: f"0x{int(word, 16):08x}" for name, word in REGISTER_PATTERN.findall(output)}
+    registers = read_registers(output)
     if "pc" not in registers or "sp" not in registers:
         raise ProbeError("OpenOCD output missing pc or sp register readout")
     words = parse_memory_words(output, read_address, word_count)
-    meta = (resolve_execution_source(runner), host.strip(), board.probe_serial, spec.family)
-    return DebugSnapshot(*meta, registers["pc"], registers["sp"], words)
+    return DebugSnapshot(
+        resolve_execution_source(runner),
+        host.strip(),
+        board.probe_serial,
+        spec.family,
+        registers["pc"],
+        registers["sp"],
+        words,
+    )

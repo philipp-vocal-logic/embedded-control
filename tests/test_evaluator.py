@@ -152,10 +152,10 @@ def test_debug_target_reads_registers_and_memory_and_validates_bounds(tmp_path: 
     snap = debug_target(board, "lab-host-01", 0x40000000, 2, runner=runner)
     assert (snap.execution_source, snap.program_counter, snap.stack_pointer) == (
         MOCKUP_SOURCE,
-        "0x10003384",
-        "0x20081f00",
+        0x10003384,
+        0x20081F00,
     )
-    assert [w.word for w in snap.memory_words] == ["0x20004927", "0x00000001"]
+    assert [w.word for w in snap.memory_words] == [0x20004927, 0x00000001]
 
     with pytest.raises(ValueError, match="4-byte aligned"):
         debug_target(board, "lab-host-01", 0x40000002, 1, runner=runner)

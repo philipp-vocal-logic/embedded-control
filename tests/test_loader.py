@@ -152,7 +152,7 @@ def test_check_target_validates_provenance_wiring_and_image(tmp_path: Path) -> N
 
     meta = (MOCKUP_SOURCE, "lab-host-01", "PROBE00000000002", "rp2040", "cortex-m0plus")
     mockup_prof = CapabilityProfile(
-        *meta, "0x10002927", "0x0bc12477", "swd", 4, 2, "0x20000000", "0x4001c000", 30, True, True
+        *meta, 0x10002927, 0x0BC12477, "swd", 4, 2, 0x20000000, 0x4001C000, 30, True, True
     )
     mockup_file = tmp_path / "mockup.toml"
     mockup_file.write_text(format_capability_profile(mockup_prof), encoding="utf-8")

@@ -18,20 +18,20 @@ fix = "Import direction is cli -> {evaluator,loader,dlt} -> probe -> config -> m
 
 [[rules]]
 files = ["src/embedded_control/config.py"]
-max_lines = 300
+max_lines = 290
 forbid = [
     "^\\s*(from|import)\\s+embedded_control\\.(cli|evaluator|loader|dlt|probe)\\b",
-    "^\\s*(from|import)\\s+(sys|argparse|subprocess)\\b",
+    "^\\s*(from|import)\\s+(sys|argparse|subprocess|struct)\\b",
     "^[^#]*\\bprint\\s*\\(",
 ]
 fix = "Import direction is cli -> {evaluator,loader,dlt} -> probe -> config -> model. Keep config.py limited to TOML parsing and formatting."
 
 [[rules]]
 files = ["src/embedded_control/probe.py"]
-max_lines = 220
+max_lines = 160
 forbid = [
     "^\\s*(from|import)\\s+embedded_control\\.(cli|evaluator|loader|dlt)\\b",
-    "^\\s*(from|import)\\s+(sys|argparse|tomllib)\\b",
+    "^\\s*(from|import)\\s+(sys|argparse|tomllib|struct)\\b",
     "^[^#]*\\bprint\\s*\\(",
 ]
 fix = "Import direction is cli -> {evaluator,loader,dlt} -> probe -> config -> model. Keep probe.py free of domain commands, CLI, and printing."
@@ -42,7 +42,7 @@ files = [
     "src/embedded_control/loader.py",
     "src/embedded_control/dlt.py",
 ]
-max_lines = 350
+max_lines = 320
 forbid = [
     "^\\s*(from|import)\\s+embedded_control\\.(cli|evaluator|loader|dlt)\\b",
     "^\\s*(from|import)\\s+(sys|argparse|subprocess)\\b",
@@ -52,7 +52,7 @@ fix = "Import direction is cli -> {evaluator,loader,dlt} -> probe -> config -> m
 
 [[rules]]
 files = ["src/embedded_control/cli.py"]
-max_lines = 200
+max_lines = 180
 forbid = [
     "^\\s*(from|import)\\s+(re|tomllib|subprocess|fnmatch|struct)\\b",
 ]
@@ -60,5 +60,5 @@ fix = "Keep cli.py as a thin entrypoint that delegates execution to evaluator, l
 
 [[rules]]
 files = ["tests/**/*.py"]
-max_lines = 350
+max_lines = 320
 fix = "Keep test modules concise and atomic."

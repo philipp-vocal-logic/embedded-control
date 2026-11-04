@@ -55,6 +55,13 @@ pattern = "^test_[a-z0-9_]+$"
 fix = "Name test modules 'test_<subject>'."
 
 [[rules]]
+files = ["src/embedded_control/model.py"]
+kinds = ["function"]
+visibility = "public"
+pattern = "^(require|resolve|check|parse|validate)_[a-z0-9_]+$"
+fix = "Start public model functions with 'require_', 'resolve_', 'check_', 'parse_', or 'validate_'."
+
+[[rules]]
 files = ["src/embedded_control/config.py"]
 kinds = ["function"]
 visibility = "public"
@@ -65,8 +72,8 @@ fix = "Start public config functions with 'parse_', 'load_', 'format_', or 'defa
 files = ["src/embedded_control/probe.py"]
 kinds = ["function"]
 visibility = "public"
-pattern = "^(run|build|parse|collect|read|resolve|validate)_[a-z0-9_]+$"
-fix = "Start public probe functions with 'run_', 'build_', 'parse_', 'collect_', 'read_', 'resolve_', or 'validate_'."
+pattern = "^(run|build|parse|collect|read|resolve)_[a-z0-9_]+$"
+fix = "Start public probe functions with 'run_', 'build_', 'parse_', 'collect_', 'read_', or 'resolve_'."
 
 [[rules]]
 files = [

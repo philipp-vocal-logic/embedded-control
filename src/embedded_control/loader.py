@@ -10,7 +10,6 @@ from pathlib import Path
 
 from embedded_control.config import default_profile_path, load_board, load_capability_profile
 from embedded_control.model import (
-    ELF_HEADER,
     EM_ARM,
     ET_EXEC,
     FAMILY_SPECS,
@@ -23,6 +22,7 @@ from embedded_control.model import (
     Region,
     VerifyError,
     check_wiring,
+    parse_elf_header,
     require_real_hardware,
     resolve_region,
 )
@@ -113,20 +113,6 @@ BOOT_CHECKS: dict[str, Callable[[bytes], str | None]] = {
 }
 
 
-def _parse_header(raw: bytes) -> tuple[int, int, int, int]:
-    if len(raw) < ELF_HEADER.size or raw[:4] != b"\x7fELF":
-        raise ImageError("not an ELF file")
-    if raw[4:6] != b"\x01\x01":
-        raise ImageError("not a 32-bit little-endian ELF")
-    fields = ELF_HEADER.unpack_from(raw)
-    if fields[1] != ET_EXEC:
-        raise ImageError(f"ELF type {fields[1]} is not an executable (ET_EXEC)")
-    phoff, phentsize, phnum = fields[5], fields[9], fields[10]
-    if phnum and (phentsize != PROGRAM_HEADER.size or phoff + phnum * phentsize > len(raw)):
-        raise ImageError("ELF program header table is truncated or malformed")
-    return fields[2], fields[4], phoff, phnum
-
-
 def _parse_segment(raw: bytes, offset: int) -> Segment | None:
     p_type, p_offset, _, p_paddr, p_filesz, *_ = PROGRAM_HEADER.unpack_from(raw, offset)
     if p_type != PT_LOAD or p_filesz == 0:
@@ -138,10 +124,15 @@ def _parse_segment(raw: bytes, offset: int) -> Segment | None:
 
 def parse_image(raw: bytes) -> Image:
     """Parse ELF32 little-endian executable bytes into loadable segments (by load address)."""
-    machine, entry, phoff, phnum = _parse_header(raw)
+    fields = parse_elf_header(raw)
+    if fields[1] != ET_EXEC:
+        raise ImageError(f"ELF type {fields[1]} is not an executable (ET_EXEC)")
+    phoff, phentsize, phnum = fields[5], fields[9], fields[10]
+    if phnum and (phentsize != PROGRAM_HEADER.size or phoff + phnum * phentsize > len(raw)):
+        raise ImageError("ELF program header table is truncated or malformed")
     offsets = (phoff + n * PROGRAM_HEADER.size for n in range(phnum))
     segments = tuple(s for offset in offsets if (s := _parse_segment(raw, offset)) is not None)
-    return Image(machine, entry, segments)
+    return Image(fields[2], fields[4], segments)
 
 
 def _in_segments(image: Image, address: int) -> bool:

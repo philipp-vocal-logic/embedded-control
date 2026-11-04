@@ -10,16 +10,17 @@ from embedded_control.config import load_board
 from embedded_control.model import (
     DLT_RINGBUFFER_BYTES,
     DLT_RPC_RESPONSE_ID,
-    ELF_HEADER,
     FAMILY_SPECS,
     SECTION_HEADER,
     SHT_SYMTAB,
     SYMBOL_ENTRY,
     DltPacket,
+    ImageError,
     ProtocolError,
     RingbufferState,
     RpcReport,
     TraceReport,
+    parse_elf_header,
 )
 from embedded_control.probe import (
     CommandRunner,
@@ -117,7 +118,7 @@ def unpack_ringbuffer(words: Sequence[int]) -> RingbufferState:
     if len(words) != DLT_RINGBUFFER_TOTAL_WORDS:
         raise ProtocolError(f"expected {DLT_RINGBUFFER_TOTAL_WORDS} words, got {len(words)}")
     raw = struct.pack(f"<{DLT_RINGBUFFER_TOTAL_WORDS}I", *(w & 0xFFFFFFFF for w in words))
-    writes, overwrites, capacity, head, tail, count = _unpack_ring_header(raw)
+    writes, overwrites, capacity, head, _, count = _unpack_ring_header(raw)
     packets: list[DltPacket] = []
     for step in range(count):
         slot = (head + step) % capacity
@@ -125,7 +126,7 @@ def unpack_ringbuffer(words: Sequence[int]) -> RingbufferState:
         if not 0 < length <= DLT_RINGBUFFER_SLOT_BYTES:
             raise ProtocolError(f"ringbuffer slot {slot} has invalid length {length}")
         packets.append(decode_packet(raw[offset : offset + length]))
-    return RingbufferState(writes, overwrites, capacity, head, tail, count, tuple(packets))
+    return RingbufferState(writes, overwrites, capacity, count, tuple(packets))
 
 
 def plan_ringbuffer_push(
@@ -148,13 +149,13 @@ def plan_ringbuffer_push(
     new_head = (head + 1) % capacity if full else head
     new_count = count if full else count + 1
     new_over = (overwrites + 1) & 0xFFFFFFFF if full else overwrites
-    raw[8:12] = bytes((capacity, new_head, (tail + 1) % capacity, new_count))
     raw[12 + tail] = len(packet)
     len_index = 3 + (tail // 4)
     len_word = (base_address + 4 * len_index, struct.unpack_from("<I", raw, 4 * len_index)[0])
+    cursor_word = capacity | (new_head << 8) | (((tail + 1) % capacity) << 16) | (new_count << 24)
     hdr_writes = (
         (base_address + 4, new_over),
-        (base_address + 8, struct.unpack_from("<I", raw, 8)[0]),
+        (base_address + 8, cursor_word),
         (base_address, (writes + 1) & 0xFFFFFFFF),
     )
     return (*slot_writes, len_word, *hdr_writes)
@@ -170,19 +171,17 @@ def parse_service_id(raw_service: str) -> int:
 
 
 def _extract_symtab(raw: bytes) -> tuple[bytes, bytes]:
-    if len(raw) < ELF_HEADER.size or raw[:6] != b"\x7fELF\x01\x01":
-        raise ValueError("not a 32-bit little-endian ELF image")
-    fields = ELF_HEADER.unpack_from(raw)
+    fields = parse_elf_header(raw)
     shoff, shentsize, shnum = fields[6], fields[11], fields[12]
     table_end = shoff + shnum * shentsize
     if shnum == 0 or shentsize != SECTION_HEADER.size or table_end > len(raw):
-        raise ValueError("ELF section header table is missing or truncated")
+        raise ImageError("ELF section header table is missing or truncated")
     sections = list(SECTION_HEADER.iter_unpack(raw[shoff:table_end]))
     for _, sh_type, _, _, sh_off, sh_size, sh_link, *_ in sections:
         if sh_type == SHT_SYMTAB and 0 <= sh_link < len(sections):
             string_offset, string_size = sections[sh_link][4], sections[sh_link][5]
             return raw[sh_off : sh_off + sh_size], raw[string_offset : string_offset + string_size]
-    raise ValueError("ELF image has no SHT_SYMTAB symbol table")
+    raise ImageError("ELF image has no SHT_SYMTAB symbol table")
 
 
 def parse_elf_symbol(raw_elf: bytes, symbol_name: str) -> int:
@@ -262,7 +261,8 @@ def rpc_sram(
         f"mdw 0x{trace_addr:08x} {DLT_RINGBUFFER_TOTAL_WORDS}",
     )
     post_out = run_openocd(spec, board.probe_serial, host, post_actions, runner)
-    inbox_count = (read_ints(post_out, rpc_addr, 3)[2] >> 24) & 0xFF
+    post_header = struct.pack("<3I", *read_ints(post_out, rpc_addr, 3))
+    inbox_count = _unpack_ring_header(post_header)[5]
     ring = unpack_ringbuffer(read_ints(post_out, trace_addr, DLT_RINGBUFFER_TOTAL_WORDS))
     if inbox_count != 0 or ring.write_count <= before_writes:
         raise ProtocolError("target did not consume rpc_ringbuffer within wait_ms")
@@ -270,13 +270,7 @@ def rpc_sram(
         ring.packets[-min(ring.count, ring.write_count - before_writes) :]
     )
     return RpcReport(
-        resolve_execution_source(runner),
-        host.strip(),
-        "sram",
-        service_id,
-        DLT_RPC_RESPONSE_ID,
-        status,
-        detail,
+        resolve_execution_source(runner), host.strip(), "sram", service_id, status, detail
     )
 
 
@@ -314,11 +308,5 @@ def rpc_uart(
         parse_uart_stream(run_checked_ssh(runner, build_ssh_argv(host, remote), frame))
     )
     return RpcReport(
-        resolve_execution_source(runner),
-        host.strip(),
-        "uart",
-        service_id,
-        DLT_RPC_RESPONSE_ID,
-        status,
-        detail,
+        resolve_execution_source(runner), host.strip(), "uart", service_id, status, detail
     )

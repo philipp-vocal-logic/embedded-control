@@ -22,7 +22,12 @@ from embedded_control.dlt import (
     trace_uart,
     unpack_ringbuffer,
 )
-from embedded_control.model import DLT_RINGBUFFER_BYTES, DLT_RPC_RESPONSE_ID, ProtocolError
+from embedded_control.model import (
+    DLT_RINGBUFFER_BYTES,
+    DLT_RPC_RESPONSE_ID,
+    ImageError,
+    ProtocolError,
+)
 
 TRACE_ADDR = 0x20000B08
 RPC_ADDR = 0x200010B4
@@ -124,6 +129,8 @@ def test_parse_elf_symbol_and_service_id_resolution() -> None:
         [("trace_ringbuffer", 0x20000B08, DLT_RINGBUFFER_BYTES), ("tick_ms", 0x200010B4, 4)]
     )
     assert parse_elf_symbol(elf, "trace_ringbuffer") == 0x20000B08
+    with pytest.raises(ImageError, match="not an ELF"):
+        parse_elf_symbol(b"not_an_elf", "trace_ringbuffer")
     with pytest.raises(ValueError, match="size"):
         parse_elf_symbol(elf, "tick_ms")
     with pytest.raises(ValueError, match="missing"):

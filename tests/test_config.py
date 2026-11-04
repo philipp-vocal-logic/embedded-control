@@ -20,7 +20,6 @@ from embedded_control.config import (
     parse_capability_profile,
 )
 from embedded_control.model import (
-    DLT_RPC_RESPONSE_ID,
     FAMILY_SPECS,
     MOCKUP_SOURCE,
     CapabilityProfile,
@@ -47,8 +46,8 @@ VALID_WIRING_TOML = (
 
 def _sample_profile(execution_source: str = MOCKUP_SOURCE) -> CapabilityProfile:
     meta = (execution_source, "lab-host-01", "PROBE00000000001", "rp2350")
-    dbg = ("cortex-m33", "0x20004927", "0x4c013477", "swd", 8, 4)
-    return CapabilityProfile(*meta, *dbg, "0x20000000", "0x40038000", 30, True, True)
+    dbg = ("cortex-m33", 0x20004927, 0x4C013477, "swd", 8, 4)
+    return CapabilityProfile(*meta, *dbg, 0x20000000, 0x40038000, 30, True, True)
 
 
 def test_capability_profile_roundtrip_and_provenance_validation() -> None:
@@ -137,9 +136,9 @@ def test_format_discovery_and_debug_reports_emit_deterministic_toml() -> None:
         "lab-host-01",
         "PROBE00000000001",
         "rp2350",
-        "0x10003384",
-        "0x20081f00",
-        (MemoryWord("0x40000000", "0x20004927"),),
+        0x10003384,
+        0x20081F00,
+        (MemoryWord(0x40000000, 0x20004927),),
     )
     debug_doc = tomllib.loads(format_debug_snapshot(snapshot))
     assert debug_doc["registers"]["pc"] == "0x10003384"
@@ -148,7 +147,7 @@ def test_format_discovery_and_debug_reports_emit_deterministic_toml() -> None:
 
 def test_format_trace_and_rpc_reports_emit_deterministic_toml() -> None:
     pkt = DltPacket(0, 0, "INFO", "ECU1", "APP1", "STAT", 0x0101, (0,))
-    ring = RingbufferState(1, 0, 32, 0, 1, 1, (pkt,))
+    ring = RingbufferState(1, 0, 32, 1, (pkt,))
     trace_doc = tomllib.loads(
         format_trace_report(TraceReport(MOCKUP_SOURCE, "lab-host-01", "sram", ring, (pkt,)))
     )
@@ -156,8 +155,6 @@ def test_format_trace_and_rpc_reports_emit_deterministic_toml() -> None:
     assert trace_doc["packets"][0]["message_id"] == "0x00000101"
 
     rpc_doc = tomllib.loads(
-        format_rpc_report(
-            RpcReport(MOCKUP_SOURCE, "lab-host-01", "sram", 0x0301, DLT_RPC_RESPONSE_ID, 0, 1)
-        )
+        format_rpc_report(RpcReport(MOCKUP_SOURCE, "lab-host-01", "sram", 0x0301, 0, 1))
     )
     assert rpc_doc["rpc"]["status"] == 0

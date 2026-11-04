@@ -247,7 +247,7 @@ def test_cli_error_tags_and_exit_codes(tmp_path: Path, capsys: pytest.CaptureFix
     board, image = _setup_dlt_files(tmp_path)
     meta = (MOCKUP_SOURCE, "lab-host-01", "SERIAL1", "rp2040", "cortex-m0plus")
     mockup_prof = CapabilityProfile(
-        *meta, "0x10002927", "0x0bc12477", "swd", 4, 2, "0x20000000", "0x4001c000", 30, True, True
+        *meta, 0x10002927, 0x0BC12477, "swd", 4, 2, 0x20000000, 0x4001C000, 30, True, True
     )
     mockup_file = tmp_path / "mockup.toml"
     mockup_file.write_text(format_capability_profile(mockup_prof), encoding="utf-8")

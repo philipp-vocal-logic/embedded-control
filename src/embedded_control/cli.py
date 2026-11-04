@@ -17,15 +17,8 @@ from embedded_control.config import (
 from embedded_control.dlt import parse_service_id, rpc_sram, rpc_uart, trace_sram, trace_uart
 from embedded_control.evaluator import debug_target, discover_probes, extract_capability_profile
 from embedded_control.loader import check_target, load_checked
-from embedded_control.model import ProbeError, ProtocolError, ProvenanceError, VerifyError
+from embedded_control.model import ControlError
 from embedded_control.probe import CommandRunner, run_ssh_command
-
-ERROR_TAGS = (
-    (ProvenanceError, "ERR_PROVENANCE"),
-    (VerifyError, "ERR_VERIFY"),
-    (ProtocolError, "ERR_PROTOCOL"),
-    (ProbeError, "ERR_PROBE"),
-)
 
 
 def _add_dlt_common(subcommand: argparse.ArgumentParser) -> None:
@@ -169,9 +162,8 @@ def main(argv: Sequence[str] | None = None, runner: CommandRunner = run_ssh_comm
     context = str(getattr(args, "board", None) or args.host)
     try:
         return _dispatch(args, context, runner)
-    except (ProvenanceError, VerifyError, ProtocolError, ProbeError) as error:
-        tag = next(label for cls, label in ERROR_TAGS if isinstance(error, cls))
-        print(f"{context} [{tag}]: {error}", file=sys.stderr)
+    except ControlError as error:
+        print(f"{context} [{error.error_tag}]: {error}", file=sys.stderr)
         return 2
     except (OSError, ValueError) as error:
         print(f"{context} [ERR_CONFIG]: {error}", file=sys.stderr)

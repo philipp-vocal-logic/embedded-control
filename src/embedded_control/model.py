@@ -1,4 +1,4 @@
-"""Domain models, silicon family specifications, ELF32 constants, and wiring rules."""
+"""Domain models, silicon family specifications, ELF32 header validation, and wiring rules."""
 
 from __future__ import annotations
 
@@ -7,47 +7,48 @@ import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-REAL_HARDWARE_SOURCE = "REAL_HARDWARE"
-MOCKUP_SOURCE = "MOCKUP"
+REAL_HARDWARE_SOURCE, MOCKUP_SOURCE = "REAL_HARDWARE", "MOCKUP"
 VALID_SOURCES = frozenset({REAL_HARDWARE_SOURCE, MOCKUP_SOURCE})
 TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]*$")
 DEVICE_PATTERN = re.compile(r"^/dev/tty[A-Za-z0-9._-]+$")
 
-EM_ARM = 40
-EM_RISCV = 243
+EM_ARM, EM_RISCV = 40, 243
 ELF_HEADER = struct.Struct("<16sHHIIIIIHHHHHH")
 PROGRAM_HEADER = struct.Struct("<IIIIIIII")
 SECTION_HEADER = struct.Struct("<IIIIIIIIII")
 SYMBOL_ENTRY = struct.Struct("<IIIBBH")
 PT_LOAD, ET_EXEC, SHT_SYMTAB = 1, 2, 2
-DLT_RINGBUFFER_BYTES = 1452
-DLT_RPC_RESPONSE_ID = 0x03FF
+DLT_RINGBUFFER_BYTES, DLT_RPC_RESPONSE_ID = 1452, 0x03FF
 
 
-class ProbeError(RuntimeError):
-    """Raised when SSH transport, USB discovery, OpenOCD, or serial execution fails."""
+class ControlError(Exception):
+    """Base error for domain failures that map to a specific CLI error tag (exit code 2)."""
+
+    error_tag = "ERR_CONFIG"
 
 
-class ProvenanceError(ValueError):
-    """Raised when provenance is missing, spoofed, or MOCKUP where REAL_HARDWARE is required."""
+class ProbeError(ControlError):
+    error_tag = "ERR_PROBE"
 
 
-class ImageError(ValueError):
-    """Raised when an image file cannot be parsed as a loadable ELF32 executable."""
+class ProvenanceError(ControlError):
+    error_tag = "ERR_PROVENANCE"
 
 
-class VerifyError(ProbeError):
-    """Raised when OpenOCD does not confirm that the written image matches."""
+class ImageError(ControlError):
+    error_tag = "ERR_IMAGE"
 
 
-class ProtocolError(ValueError):
-    """Raised when a DLT packet, UART stream, or SRAM ringbuffer is malformed."""
+class VerifyError(ControlError):
+    error_tag = "ERR_VERIFY"
+
+
+class ProtocolError(ControlError):
+    error_tag = "ERR_PROTOCOL"
 
 
 @dataclass(frozen=True, slots=True)
 class Region:
-    """Contiguous target memory region (flash or SRAM)."""
-
     start: int
     size: int
 
@@ -58,8 +59,6 @@ class Region:
 
 @dataclass(frozen=True, slots=True)
 class FamilySpec:
-    """Deterministic OpenOCD, register probe, and memory specification for a silicon family."""
-
     family: str
     vendor_product: str
     machine: int
@@ -144,13 +143,13 @@ class CapabilityProfile:
     probe_serial: str
     family: str
     core: str
-    chip_identifier: str
-    debug_identifier: str
+    chip_identifier: int
+    debug_identifier: int
     transport: str
     breakpoints: int
     watchpoints: int
-    sram_probe_address: str
-    gpio_probe_address: str
+    sram_probe_address: int
+    gpio_probe_address: int
     pin_count: int
     supports_pull_up: bool
     supports_pull_down: bool
@@ -158,8 +157,8 @@ class CapabilityProfile:
 
 @dataclass(frozen=True, slots=True)
 class MemoryWord:
-    address: str
-    word: str
+    address: int
+    word: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,8 +167,8 @@ class DebugSnapshot:
     host: str
     probe_serial: str
     family: str
-    program_counter: str
-    stack_pointer: str
+    program_counter: int
+    stack_pointer: int
     memory_words: tuple[MemoryWord, ...]
 
 
@@ -215,8 +214,6 @@ class RingbufferState:
     write_count: int
     overwrite_count: int
     capacity: int
-    head: int
-    tail: int
     count: int
     packets: tuple[DltPacket, ...]
 
@@ -236,17 +233,32 @@ class RpcReport:
     host: str
     transport: str
     service_id: int
-    response_id: int
     status: int
     detail: int
 
 
+def validate_token(label: str, token: str, pattern: re.Pattern[str] = TOKEN_PATTERN) -> str:
+    """Ensure host, probe_serial, or device token matches the safe character pattern."""
+    cleaned = token.strip()
+    if pattern.match(cleaned) is None:
+        raise ValueError(f"'{label}' must match {pattern.pattern}: '{token}'")
+    return cleaned
+
+
+def parse_elf_header(raw: bytes) -> tuple[int, ...]:
+    """Validate and unpack a 32-bit little-endian ELF header, raising ImageError on failure."""
+    if len(raw) < ELF_HEADER.size or raw[:4] != b"\x7fELF":
+        raise ImageError("not an ELF file")
+    if raw[4:6] != b"\x01\x01":
+        raise ImageError("not a 32-bit little-endian ELF")
+    return ELF_HEADER.unpack_from(raw)
+
+
 def require_real_hardware(profile: CapabilityProfile) -> None:
     """Reject any profile not extracted from REAL_HARDWARE."""
-    if profile.execution_source != REAL_HARDWARE_SOURCE:
+    if (src := profile.execution_source) != REAL_HARDWARE_SOURCE:
         raise ProvenanceError(
-            f"profile execution_source is '{profile.execution_source}'; "
-            f"'{REAL_HARDWARE_SOURCE}' is required"
+            f"profile execution_source is '{src}'; '{REAL_HARDWARE_SOURCE}' is required"
         )
 
 
@@ -257,31 +269,23 @@ def resolve_region(spec: FamilySpec, memory: str) -> Region:
     return spec.regions[memory]
 
 
-def _check_signal(index: int, signal: PlannedSignal, prof: CapabilityProfile) -> list[str]:
-    max_pin = prof.pin_count - 1
+def _check_signal(index: int, sig: PlannedSignal, prof: CapabilityProfile) -> list[str]:
+    max_pin, pull = prof.pin_count - 1, sig.pull
     rules = (
-        (not 0 <= signal.pin <= max_pin, f"pin {signal.pin} out of range 0..{max_pin}"),
-        (
-            signal.direction == "out" and signal.pull != "none",
-            "output signal must use pull = 'none'",
-        ),
-        (signal.pull == "up" and not prof.supports_pull_up, "target does not support pull = 'up'"),
-        (
-            signal.pull == "down" and not prof.supports_pull_down,
-            "target does not support pull = 'down'",
-        ),
+        (not 0 <= sig.pin <= max_pin, f"pin {sig.pin} out of range 0..{max_pin}"),
+        (sig.direction == "out" and pull != "none", "output signal must use pull = 'none'"),
+        (pull == "up" and not prof.supports_pull_up, "target does not support pull = 'up'"),
+        (pull == "down" and not prof.supports_pull_down, "target does not support pull = 'down'"),
     )
-    return [f"signals[{index}] ({signal.name}): {msg}" for failed, msg in rules if failed]
+    return [f"signals[{index}] ({sig.name}): {msg}" for failed, msg in rules if failed]
 
 
 def _check_duplicates(section: str, label: str, entries: Sequence[object]) -> list[str]:
-    seen: set[object] = set()
-    violations: list[str] = []
-    for index, entry in enumerate(entries):
-        if entry in seen:
-            violations.append(f"{section}[{index}]: duplicate {label} {entry!r}")
-        seen.add(entry)
-    return violations
+    return [
+        f"{section}[{index}]: duplicate {label} {entry!r}"
+        for index, entry in enumerate(entries)
+        if entries.index(entry) < index
+    ]
 
 
 def check_wiring(profile: CapabilityProfile, board: Board) -> list[str]:

@@ -27,8 +27,8 @@ def _sample_profile(
     pull_down: bool = True,
 ) -> CapabilityProfile:
     meta = (execution_source, "lab-host-01", "PROBE00000000002", family)
-    dbg = ("cortex-m0plus", "0x10002927", "0x0bc12477", "swd", 4, 2)
-    return CapabilityProfile(*meta, *dbg, "0x20000000", "0x4001c000", pin_count, pull_up, pull_down)
+    dbg = ("cortex-m0plus", 0x10002927, 0x0BC12477, "swd", 4, 2)
+    return CapabilityProfile(*meta, *dbg, 0x20000000, 0x4001C000, pin_count, pull_up, pull_down)
 
 
 def test_family_specs_define_valid_usb_ids_and_regions() -> None:

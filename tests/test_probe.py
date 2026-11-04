@@ -14,8 +14,8 @@ from embedded_control.probe import (
     build_uart_command,
     parse_memory_words,
     read_ints,
+    read_registers,
     resolve_execution_source,
-    resolve_family_spec,
     run_checked_ssh,
     run_ssh_command,
 )
@@ -53,10 +53,6 @@ def test_run_checked_ssh_raises_probe_error_on_nonzero_exit(
 
 
 def test_build_ssh_openocd_and_uart_commands_validate_tokens() -> None:
-    assert resolve_family_spec("rp2040") == FAMILY_SPECS["rp2040"]
-    with pytest.raises(ValueError, match="unsupported family"):
-        resolve_family_spec("stm32")
-
     argv = build_ssh_argv("lab-host-01", "true")
     assert argv[0] == "ssh" and argv[-2:] == ["lab-host-01", "true"]
     with pytest.raises(ValueError, match="host"):
@@ -76,11 +72,12 @@ def test_build_ssh_openocd_and_uart_commands_validate_tokens() -> None:
 
 
 def test_parse_memory_words_and_read_ints_extract_mdw_history() -> None:
-    mdw_output = "0x40000000: 20004927 00000001\n0x40000000: 11111111\n"
+    mdw_output = "pc (/32): 0x10003384\n0x40000000: 20004927 00000001\n0x40000000: 11111111\n"
+    assert read_registers(mdw_output) == {"pc": 0x10003384}
     words = parse_memory_words(mdw_output, 0x40000000, 2)
     assert [(w.address, w.word) for w in words] == [
-        ("0x40000000", "0x20004927"),
-        ("0x40000004", "0x00000001"),
+        (0x40000000, 0x20004927),
+        (0x40000004, 0x00000001),
     ]
     assert read_ints(mdw_output, 0x40000000, 2) == [0x20004927, 0x00000001]
     with pytest.raises(ValueError, match="word_count"):
