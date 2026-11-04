@@ -1,0 +1,20 @@
+id = "REQ-CHECK"
+title = "Check board wiring against REAL_HARDWARE capability profiles and ELF32 images offline"
+tests = [
+    "tests/test_self_check.py::test_project_adheres_to_own_symbols",
+    "tests/test_self_check.py::test_project_adheres_to_own_architecture",
+    "tests/test_self_check.py::test_project_adheres_to_own_traceability",
+    "tests/test_self_check.py::test_project_workflow_config_is_valid",
+    "tests/test_model.py::test_family_specs_define_valid_usb_ids_and_regions",
+    "tests/test_model.py::test_require_real_hardware_enforces_provenance",
+    "tests/test_model.py::test_check_wiring_accepts_valid_board_and_detects_violations",
+    "tests/test_config.py::test_committed_family_profiles_load_as_real_hardware",
+    "tests/test_config.py::test_parse_board_rejects_invalid_wiring_schemas",
+    "tests/test_loader.py::test_crc32_mpeg2_matches_standard_checksum",
+    "tests/test_loader.py::test_suitable_image_passes_without_violations",
+    "tests/test_loader.py::test_unsuitable_image_violations_are_detected",
+    "tests/test_loader.py::test_unparseable_image_raises_image_error",
+    "tests/test_loader.py::test_check_target_validates_provenance_wiring_and_image",
+    "tests/test_cli.py::test_cli_check_and_load_commands",
+    "tests/test_cli.py::test_cli_error_tags_and_exit_codes",
+]

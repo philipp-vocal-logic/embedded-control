@@ -1,0 +1,115 @@
+"""Live hardware tests across all lab boards; skipped unless HW_LIVE=1."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from elf_fixtures import arm_sram_image, riscv_sram_image
+from embedded_control.cli import main
+
+REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+BOARDS = REPOSITORY_ROOT / "boards"
+FIRMWARE_BUILD = Path("~/projects/embedded-c89/build").expanduser()
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("HW_LIVE") != "1", reason="set HW_LIVE=1 to run live hardware tests"
+)
+
+
+def _sram_bytes(family: str, fallback: bytes) -> bytes:
+    firmware = FIRMWARE_BUILD / family / "sram" / "firmware.elf"
+    return firmware.read_bytes() if firmware.is_file() else fallback
+
+
+@pytest.mark.parametrize(
+    ("serial", "host", "family", "fallback"),
+    [
+        ("PROBE00000000002", "lab-host-01", "rp2040", arm_sram_image(0x20042000)),
+        ("PROBE00000000001", "lab-host-01", "rp2350", arm_sram_image(0x20082000)),
+        ("02:00:00:00:00:05", "lab-host-02", "esp32c6", riscv_sram_image()),
+    ],
+)
+def test_live_sram_load_is_verified(
+    tmp_path: Path, serial: str, host: str, family: str, fallback: bytes
+) -> None:
+    image = tmp_path / "image.elf"
+    image.write_bytes(_sram_bytes(family, fallback))
+    board = BOARDS / f"{serial}.toml"
+    assert (
+        main(
+            [
+                "load",
+                "--board",
+                str(board),
+                "--image",
+                str(image),
+                "--memory",
+                "sram",
+                "--host",
+                host,
+            ]
+        )
+        == 0
+    )
+
+
+@pytest.mark.parametrize(
+    ("serial", "host", "family"),
+    [
+        ("PROBE00000000002", "lab-host-01", "rp2040"),
+        ("PROBE00000000001", "lab-host-01", "rp2350"),
+        ("02:00:00:00:00:05", "lab-host-02", "esp32c6"),
+    ],
+)
+def test_live_sram_trace_and_rpc_roundtrip(
+    capsys: pytest.CaptureFixture[str], serial: str, host: str, family: str
+) -> None:
+    board = BOARDS / f"{serial}.toml"
+    image = FIRMWARE_BUILD / family / "sram" / "firmware.elf"
+    if not board.is_file() or not image.is_file():
+        pytest.skip(f"missing {board} or {image}")
+    assert (
+        main(
+            [
+                "load",
+                "--board",
+                str(board),
+                "--image",
+                str(image),
+                "--memory",
+                "sram",
+                "--host",
+                host,
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    base_args = ["--board", str(board), "--image", str(image), "--host", host]
+    assert main(["rpc", *base_args, "--service", "switch-mode", "--args", "1"]) == 0
+    mode_doc = tomllib.loads(capsys.readouterr().out)
+    assert mode_doc["provenance"]["execution_source"] == "REAL_HARDWARE"
+    assert (mode_doc["rpc"]["status"], mode_doc["rpc"]["detail"]) == (0, 1)
+
+    assert (
+        main(["rpc", *base_args, "--service", "set-flag", "--args", "1", "1", "--wait-ms", "60"])
+        == 0
+    )
+    flag_doc = tomllib.loads(capsys.readouterr().out)
+    assert (flag_doc["rpc"]["status"], flag_doc["rpc"]["detail"]) == (0, 1)
+
+    assert main(["rpc", *base_args, "--service", "switch-mode", "--args", "0"]) == 0
+    capsys.readouterr()
+
+    assert main(["trace", *base_args]) == 0
+    trace_doc = tomllib.loads(capsys.readouterr().out)
+    assert trace_doc["provenance"]["execution_source"] == "REAL_HARDWARE"
+    button_states = [
+        p["arguments"] for p in trace_doc["packets"] if p["message_id"] == "0x00000202"
+    ]
+    assert [1, 3] in button_states

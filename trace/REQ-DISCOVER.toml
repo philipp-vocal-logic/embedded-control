@@ -1,0 +1,10 @@
+id = "REQ-DISCOVER"
+title = "Discover connected USB debug probes over SSH via sysfs with explicit provenance"
+tests = [
+    "tests/test_probe.py::test_resolve_execution_source_distinguishes_real_and_mockup_runners",
+    "tests/test_probe.py::test_run_checked_ssh_raises_probe_error_on_nonzero_exit",
+    "tests/test_probe.py::test_build_ssh_openocd_and_uart_commands_validate_tokens",
+    "tests/test_evaluator.py::test_discover_probes_filters_supported_usb_debug_units",
+    "tests/test_evaluator.py::test_discover_probes_fails_fast_when_supported_probes_are_absent",
+    "tests/test_cli.py::test_cli_discover_extract_and_debug_commands",
+]

@@ -1,0 +1,8 @@
+id = "REQ-DEBUG"
+title = "Read target CPU registers and memory words over OpenOCD with strict validation"
+tests = [
+    "tests/test_config.py::test_format_discovery_and_debug_reports_emit_deterministic_toml",
+    "tests/test_probe.py::test_parse_memory_words_and_read_ints_extract_mdw_history",
+    "tests/test_evaluator.py::test_debug_target_reads_registers_and_memory_and_validates_bounds",
+    "tests/test_cli.py::test_cli_discover_extract_and_debug_commands",
+]
