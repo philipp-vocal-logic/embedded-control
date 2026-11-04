@@ -1,0 +1,24 @@
+[provenance]
+execution_source = "REAL_HARDWARE"
+host = "lab-host-02"
+probe_serial = "02:00:00:00:00:05"
+
+[target]
+family = "esp32c6"
+core = "riscv32"
+chip_identifier = "0x19080000"
+debug_identifier = "0x0000dc25"
+
+[debug]
+transport = "jtag"
+breakpoints = 4
+watchpoints = 4
+
+[memory]
+sram_probe_address = "0x40800000"
+gpio_probe_address = "0x60090000"
+
+[gpio]
+pin_count = 31
+supports_pull_up = true
+supports_pull_down = true
