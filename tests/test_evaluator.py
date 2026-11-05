@@ -9,6 +9,7 @@ import pytest
 
 from embedded_control.evaluator import (
     KNOWN_DEBUG_USB_IDS,
+    _build_extract_actions,
     debug_target,
     discover_probes,
     extract_capability_profile,
@@ -118,6 +119,13 @@ def test_extract_capability_profile_verifies_all_three_families(tmp_path: Path) 
         )
         assert (profile.breakpoints, profile.watchpoints) == (bps, wps)
         assert profile.supports_pull_up and profile.supports_pull_down
+    rp2350_actions = _build_extract_actions(FAMILY_SPECS["rp2350"])
+    assert rp2350_actions[:3] == (
+        "set r0 [read_memory 0x40020000 32 1]",
+        "mww 0x40023000 0x200200",
+        "mdw 0x40000000 2",
+    )
+    assert rp2350_actions[-1] == "mww 0x40022000 [expr {$r0 & 0x200200}]"
 
 
 @pytest.mark.parametrize(

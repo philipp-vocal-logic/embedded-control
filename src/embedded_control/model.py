@@ -88,7 +88,13 @@ FAMILY_SPECS: dict[str, FamilySpec] = {
         *RP2040_HEAD, 0x20000000, 0x4001C000, (8, 4), RP2040_MEM, 0x4005B000, (0x4000C000, 0x100)
     ),
     "rp2350": FamilySpec(
-        *RP2350_HEAD, 0x20000000, 0x40038000, (8, 4), RP2350_MEM, 0x400DB000, (0x40020000, 0x200)
+        *RP2350_HEAD,
+        0x20000000,
+        0x40038000,
+        (8, 4),
+        RP2350_MEM,
+        0x400DB000,
+        (0x40020000, 0x200200),
     ),
     "esp32c6": FamilySpec(*ESP32C6_HEAD, *ESP32C6_PROBES, {"sram": Region(0x40800000, 0x80000)}),
 }

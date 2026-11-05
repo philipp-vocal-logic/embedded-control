@@ -154,11 +154,11 @@ def _build_rp_extract_head(spec: FamilySpec, rst_addr: int, rst_mask: int) -> tu
     chip_words = 2 if spec.family == "rp2350" else 1
     pad_words = 52 if spec.family == "rp2350" else 34
     return (
+        f"set r0 [read_memory 0x{rst_addr:08x} 32 1]",
+        f"mww 0x{rst_addr + RP_ATOMIC_CLEAR_OFFSET:08x} 0x{rst_mask:x}",
         f"mdw 0x{spec.chip_register_address:08x} {chip_words}",
         f"mdw 0x{spec.sram_probe_address:08x} 1",
         f"mdw 0x{spec.gpio_probe_address:08x} {pad_words}",
-        f"set r0 [read_memory 0x{rst_addr:08x} 32 1]",
-        f"mww 0x{rst_addr + RP_ATOMIC_CLEAR_OFFSET:08x} 0x{rst_mask:x}",
     )
 
 

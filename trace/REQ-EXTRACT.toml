@@ -6,4 +6,5 @@ tests = [
     "tests/test_evaluator.py::test_extract_capability_profile_verifies_all_three_families",
     "tests/test_evaluator.py::test_extract_capability_profile_rejects_incomplete_telemetry",
     "tests/test_cli.py::test_cli_discover_extract_and_debug_commands",
+    "tests/test_live.py::test_live_discover_extract_and_debug",
 ]

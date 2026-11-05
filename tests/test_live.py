@@ -8,21 +8,89 @@ from pathlib import Path
 
 import pytest
 
-from elf_fixtures import arm_sram_image, riscv_sram_image
+from elf_fixtures import (
+    arm_sram_image,
+    riscv_sram_image,
+    rp2040_flash_image,
+    rp2350_flash_image,
+)
 from embedded_control.cli import main
+from embedded_control.model import FAMILY_SPECS
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 BOARDS = REPOSITORY_ROOT / "boards"
+PROFILES = REPOSITORY_ROOT / "profiles"
 FIRMWARE_BUILD = Path("~/projects/embedded-c89/build").expanduser()
+LIVE_TARGETS = (
+    ("PROBE00000000002", "lab-host-01", "rp2040"),
+    ("PROBE00000000001", "lab-host-01", "rp2350"),
+    ("02:00:00:00:00:05", "lab-host-02", "esp32c6"),
+)
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("HW_LIVE") != "1", reason="set HW_LIVE=1 to run live hardware tests"
 )
 
 
-def _sram_bytes(family: str, fallback: bytes) -> bytes:
-    firmware = FIRMWARE_BUILD / family / "sram" / "firmware.elf"
+def _image_bytes(family: str, memory: str, fallback: bytes) -> bytes:
+    firmware = FIRMWARE_BUILD / family / memory / "firmware.elf"
     return firmware.read_bytes() if firmware.is_file() else fallback
+
+
+def test_live_discover_extract_and_debug(capsys: pytest.CaptureFixture[str]) -> None:
+    for serial, host, family in LIVE_TARGETS:
+        assert main(["discover", "--host", host]) == 0
+        disc_doc = tomllib.loads(capsys.readouterr().out)
+        assert disc_doc["provenance"]["execution_source"] == "REAL_HARDWARE"
+        assert serial in [p["probe_serial"] for p in disc_doc["probes"]]
+
+        board = BOARDS / f"{serial}.toml"
+        assert main(["extract", "--board", str(board), "--host", host]) == 0
+        extracted = capsys.readouterr().out
+        expected_profile = (PROFILES / f"{family}.toml").read_text(encoding="utf-8")
+        assert extracted == expected_profile
+
+        chip_addr = hex(FAMILY_SPECS[family].chip_register_address)
+        assert (
+            main(["debug", "--board", str(board), "--host", host, "--read-address", chip_addr]) == 0
+        )
+        dbg_doc = tomllib.loads(capsys.readouterr().out)
+        assert dbg_doc["provenance"]["execution_source"] == "REAL_HARDWARE"
+        assert (
+            dbg_doc["memory_words"][0]["word"]
+            == tomllib.loads(extracted)["target"]["chip_identifier"]
+        )
+
+
+@pytest.mark.parametrize(
+    ("serial", "host", "family", "fallback"),
+    [
+        ("PROBE00000000002", "lab-host-01", "rp2040", rp2040_flash_image()),
+        ("PROBE00000000001", "lab-host-01", "rp2350", rp2350_flash_image()),
+    ],
+)
+def test_live_flash_load_is_verified(
+    tmp_path: Path, serial: str, host: str, family: str, fallback: bytes
+) -> None:
+    image = tmp_path / "flash.elf"
+    image.write_bytes(_image_bytes(family, "flash", fallback))
+    board = BOARDS / f"{serial}.toml"
+    assert (
+        main(
+            [
+                "load",
+                "--board",
+                str(board),
+                "--image",
+                str(image),
+                "--memory",
+                "flash",
+                "--host",
+                host,
+            ]
+        )
+        == 0
+    )
 
 
 @pytest.mark.parametrize(
@@ -37,7 +105,7 @@ def test_live_sram_load_is_verified(
     tmp_path: Path, serial: str, host: str, family: str, fallback: bytes
 ) -> None:
     image = tmp_path / "image.elf"
-    image.write_bytes(_sram_bytes(family, fallback))
+    image.write_bytes(_image_bytes(family, "sram", fallback))
     board = BOARDS / f"{serial}.toml"
     assert (
         main(
