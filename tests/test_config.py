@@ -134,11 +134,12 @@ def test_load_board_requires_family_and_serial_when_wiring_omitted(tmp_path: Pat
 
 
 def test_format_discovery_and_debug_reports_emit_deterministic_toml() -> None:
-    probe = DiscoveredProbe("2e8a:000c", "PROBE00000000001", "Debug Probe")
+    probe = DiscoveredProbe("2e8a:000c", "PROBE00000000001", "Debug Probe", "/dev/ttyACM0")
     discovery_doc = tomllib.loads(
         format_discovery_report(DiscoveryReport(MOCKUP_SOURCE, "lab-host-01", (probe,)))
     )
     assert discovery_doc["probes"][0]["probe_serial"] == "PROBE00000000001"
+    assert discovery_doc["probes"][0]["device"] == "/dev/ttyACM0"
 
     snapshot = DebugSnapshot(
         MOCKUP_SOURCE,
@@ -148,9 +149,13 @@ def test_format_discovery_and_debug_reports_emit_deterministic_toml() -> None:
         0x10003384,
         0x20081F00,
         (MemoryWord(0x40000000, 0x20004927),),
+        0x20000A23,
+        0xA9000000,
     )
     debug_doc = tomllib.loads(format_debug_snapshot(snapshot))
     assert debug_doc["registers"]["pc"] == "0x10003384"
+    assert debug_doc["registers"]["lr"] == "0x20000a23"
+    assert debug_doc["registers"]["status"] == "0xa9000000"
     assert debug_doc["memory_words"][0]["word"] == "0x20004927"
 
 

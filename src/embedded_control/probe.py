@@ -20,7 +20,7 @@ from embedded_control.model import (
 CommandRunner = Callable[[Sequence[str], bytes], tuple[int, bytes]]
 
 MDW_LINE_PATTERN = re.compile(r"^(0x[0-9a-fA-F]{8}):\s+((?:[0-9a-fA-F]{8}\s*)+)", re.MULTILINE)
-REGISTER_PATTERN = re.compile(r"^([a-z0-9_]+)\s+\(/32\):\s+(0x[0-9a-fA-F]{8})", re.MULTILINE)
+REGISTER_PATTERN = re.compile(r"^([A-Za-z0-9_]+)\s+\(/32\):\s+(0x[0-9a-fA-F]{8})", re.MULTILINE)
 
 
 def run_ssh_command(argv: Sequence[str], stdin: bytes = b"") -> tuple[int, bytes]:
@@ -104,7 +104,7 @@ def build_uart_command(
 
 def read_registers(openocd_output: str) -> dict[str, int]:
     """Extract 32-bit register readouts (<name> (/32): 0x<hex>) from OpenOCD output."""
-    return {name: int(word, 16) for name, word in REGISTER_PATTERN.findall(openocd_output)}
+    return {name.lower(): int(word, 16) for name, word in REGISTER_PATTERN.findall(openocd_output)}
 
 
 def collect_memory_history(openocd_output: str) -> dict[int, list[int]]:

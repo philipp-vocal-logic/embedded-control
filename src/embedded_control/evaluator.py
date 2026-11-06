@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import re
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 from embedded_control.config import load_board
 from embedded_control.model import (
+    DEVICE_PATTERN,
     EM_RISCV,
     FAMILY_SPECS,
     TOKEN_PATTERN,
@@ -16,6 +19,7 @@ from embedded_control.model import (
     DiscoveryReport,
     FamilySpec,
     ProbeError,
+    parse_elf_symbol,
 )
 from embedded_control.probe import (
     CommandRunner,
@@ -34,8 +38,9 @@ KNOWN_DEBUG_USB_IDS = frozenset(spec.vendor_product for spec in FAMILY_SPECS.val
 SYSFS_DISCOVER_SCRIPT = (
     "for d in /sys/bus/usb/devices/*; do "
     '[ -f "$d/idVendor" ] && [ -f "$d/serial" ] && '
-    'printf "%s:%s\\t%s\\t%s\\n" "$(cat "$d/idVendor")" "$(cat "$d/idProduct")" '
-    '"$(cat "$d/serial")" "$(cat "$d/product" 2>/dev/null)"; '
+    'printf "%s:%s\\t%s\\t%s\\t%s\\n" "$(cat "$d/idVendor")" "$(cat "$d/idProduct")" '
+    '"$(cat "$d/serial")" "$(cat "$d/product" 2>/dev/null)" '
+    '"$(ls "$d"/*/tty 2>/dev/null | head -n 1)"; '
     "done; true"
 )
 RP_PADS_BLOCK_FOOTER = 0x70616430
@@ -57,7 +62,11 @@ def _parse_probe_line(line: str) -> DiscoveredProbe | None:
     vendor_product, probe_serial = parts[0].strip().lower(), parts[1].strip()
     if vendor_product not in KNOWN_DEBUG_USB_IDS or TOKEN_PATTERN.match(probe_serial) is None:
         return None
-    return DiscoveredProbe(vendor_product, probe_serial, parts[2].strip() or vendor_product)
+    tty = parts[3].strip() if len(parts) > 3 else ""
+    device = f"/dev/{tty}" if tty and not tty.startswith("/dev/") else tty
+    if device and DEVICE_PATTERN.match(device) is None:
+        return None
+    return DiscoveredProbe(vendor_product, probe_serial, parts[2].strip() or vendor_product, device)
 
 
 def discover_probes(host: str, runner: CommandRunner = run_ssh_command) -> DiscoveryReport:
@@ -70,6 +79,17 @@ def discover_probes(host: str, runner: CommandRunner = run_ssh_command) -> Disco
     if not probes:
         raise ProbeError(f"no supported USB debug probes found on host '{host}'")
     return DiscoveryReport(resolve_execution_source(runner), host.strip(), probes)
+
+
+def discover_probe_device(
+    board_path: Path, host: str, runner: CommandRunner = run_ssh_command
+) -> str:
+    """Resolve the remote /dev/tty* device matching a board's USB probe_serial."""
+    serial = load_board(board_path).probe_serial
+    for probe in discover_probes(host, runner).probes:
+        if probe.probe_serial == serial and probe.device:
+            return probe.device
+    raise ProbeError(f"no UART tty device found for probe '{serial}' on host '{host}'")
 
 
 def _parse_core_telemetry(openocd_output: str) -> tuple[str, int, int]:
@@ -206,51 +226,79 @@ def extract_capability_profile(
     read_ints(output, spec.sram_probe_address, 1)
     pin_count = _parse_verified_pin_count(output, spec)
     pull_up, pull_down = _parse_verified_pulls(output, spec)
-    return CapabilityProfile(
-        resolve_execution_source(runner),
-        host.strip(),
-        board.probe_serial,
-        spec.family,
-        core,
-        chip_word,
-        debug_id,
-        transport,
-        breakpoints,
-        watchpoints,
-        spec.sram_probe_address,
-        spec.gpio_probe_address,
-        pin_count,
-        pull_up,
-        pull_down,
-    )
+    head = (resolve_execution_source(runner), host.strip(), board.probe_serial, spec.family)
+    dbg = (core, chip_word, debug_id, transport, breakpoints, watchpoints)
+    mem = (spec.sram_probe_address, spec.gpio_probe_address, pin_count, pull_up, pull_down)
+    return CapabilityProfile(*head, *dbg, *mem)
+
+
+def _resolve_read_address(
+    read_address: int | None, image_path: Path | None, symbol: str | None
+) -> int:
+    if (symbol is None) != (image_path is None) or (symbol is None) == (read_address is None):
+        raise ValueError("provide either --read-address or both --image and --symbol")
+    if symbol is not None and image_path is not None:
+        read_address = parse_elf_symbol(image_path.read_bytes(), symbol, expected_size=None)
+    if read_address is None or not 0 <= read_address <= 0xFFFFFFFF or (read_address % 4) != 0:
+        raise ValueError("'read_address' must be a 4-byte aligned 32-bit address")
+    return read_address
 
 
 def debug_target(
     board_path: Path,
     host: str,
-    read_address: int,
-    word_count: int,
+    read_address: int | None = None,
+    word_count: int = 1,
     runner: CommandRunner = run_ssh_command,
+    *,
+    image_path: Path | None = None,
+    symbol: str | None = None,
 ) -> DebugSnapshot:
-    """Halt target, read PC/SP registers and memory words via OpenOCD, and resume target."""
-    if read_address < 0 or read_address > 0xFFFFFFFF or (read_address % 4) != 0:
-        raise ValueError("'read_address' must be a 4-byte aligned 32-bit address")
+    """Halt target, read CPU/fault registers and memory words via OpenOCD, and resume target."""
+    address = _resolve_read_address(read_address, image_path, symbol)
     if word_count < 1 or word_count > 64:
         raise ValueError("'word_count' must be in 1..64")
     board = load_board(board_path)
     spec = FAMILY_SPECS[board.family]
-    actions = ("reg pc", "reg sp", f"mdw 0x{read_address:08x} {word_count}")
+    extra_regs = ("reg ra", "reg mcause") if spec.machine == EM_RISCV else ("reg lr", "reg 16")
+    actions = ("reg pc", "reg sp", *extra_regs, f"mdw 0x{address:08x} {word_count}")
     output = run_openocd(spec, board.probe_serial, host, actions, runner)
     registers = read_registers(output)
     if "pc" not in registers or "sp" not in registers:
         raise ProbeError("OpenOCD output missing pc or sp register readout")
-    words = parse_memory_words(output, read_address, word_count)
-    return DebugSnapshot(
-        resolve_execution_source(runner),
-        host.strip(),
-        board.probe_serial,
-        spec.family,
-        registers["pc"],
-        registers["sp"],
-        words,
-    )
+    words = parse_memory_words(output, address, word_count)
+    lr = registers.get("ra" if spec.machine == EM_RISCV else "lr")
+    status = registers.get("mcause" if spec.machine == EM_RISCV else "xpsr")
+    head = (resolve_execution_source(runner), host.strip(), board.probe_serial, spec.family)
+    return DebugSnapshot(*head, registers["pc"], registers["sp"], words, lr, status)
+
+
+def check_tick_rate(
+    board_path: Path,
+    host: str,
+    read_address: int,
+    *,
+    seconds: float = 5.0,
+    tolerance: float = 0.1,
+    runner: CommandRunner = run_ssh_command,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[float, str | None]:
+    """Read a 32-bit tick counter word twice over OpenOCD and check wall-clock rate."""
+    if seconds <= 0.0 or tolerance <= 0.0:
+        raise ValueError("'seconds' and 'tolerance' must be > 0")
+    first_start = clock()
+    first = debug_target(board_path, host, read_address, 1, runner)
+    first_end = clock()
+    sleep(seconds)
+    second_start = clock()
+    second = debug_target(board_path, host, read_address, 1, runner)
+    second_end = clock()
+    elapsed = (second_start + second_end) / 2.0 - (first_start + first_end) / 2.0
+    if elapsed <= 0.0:
+        raise ValueError("wall clock did not advance between samples")
+    ticks = (second.memory_words[0].word - first.memory_words[0].word) % (1 << 32)
+    rate = ticks / (elapsed * 1000.0)
+    if abs(rate - 1.0) > tolerance:
+        return rate, f"tick runs at {rate:.2f}x wall clock, allowed 1 +/- {tolerance}"
+    return rate, None

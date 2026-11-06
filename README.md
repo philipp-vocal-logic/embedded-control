@@ -14,20 +14,22 @@ uv run hw extract --board boards/PROBE00000000002.toml --host lab-host-01 --outp
 uv run hw extract --board boards/PROBE00000000001.toml --host lab-host-01 --output profiles/rp2350.toml
 uv run hw extract --board boards/02:00:00:00:00:05.toml --host lab-host-02 --output profiles/esp32c6.toml
 
-# 3. Read target registers (pc, sp) and 32-bit memory words via OpenOCD debugger
+# 3. Read target registers (pc, sp, lr, status) and 32-bit memory words by address or ELF symbol
 uv run hw debug --board boards/PROBE00000000001.toml --host lab-host-01 --read-address 0x40000000 --word-count 2
+uv run hw debug --board boards/PROBE00000000001.toml --host lab-host-01 --image ../embedded-c89/build/rp2350/sram/firmware.elf --symbol tick_ms
 
 # 4. Offline check: board wiring vs REAL_HARDWARE profile (+ optional ELF32 image vs memory)
 uv run hw check --board boards/PROBE00000000002.toml
 uv run hw check --board boards/PROBE00000000002.toml --image ../embedded-c89/build/rp2040/sram/firmware.elf --memory sram
 
-# 5. Check, load, and verify ELF32 image in flash or SRAM over SSH/OpenOCD
-uv run hw load --board boards/PROBE00000000002.toml --image ../embedded-c89/build/rp2040/sram/firmware.elf --memory sram --host lab-host-01
+# 5. Check, load, and verify ELF32 image in flash or SRAM over SSH/OpenOCD, then smoke-test tick_ms
+uv run hw load  --board boards/PROBE00000000002.toml --image ../embedded-c89/build/rp2040/sram/firmware.elf --memory sram --host lab-host-01
+uv run hw smoke --board boards/PROBE00000000002.toml --image ../embedded-c89/build/rp2040/sram/firmware.elf --host lab-host-01 --seconds 5
 
 # 6. Read AUTOSAR DLT v1 trace packets or dispatch DLT RPC over SRAM or UART
 uv run hw trace --board boards/PROBE00000000002.toml --image ../embedded-c89/build/rp2040/sram/firmware.elf --host lab-host-01
 uv run hw rpc   --board boards/PROBE00000000002.toml --image ../embedded-c89/build/rp2040/sram/firmware.elf --host lab-host-01 --service switch-mode --args 1
-uv run hw trace --transport uart --host lab-host-01 --device /dev/ttyACM0 --baud 115200 --limit 4
+uv run hw trace --transport uart --board boards/PROBE00000000002.toml --host lab-host-01 --baud 115200 --limit 4
 ```
 
 ### Exit Codes

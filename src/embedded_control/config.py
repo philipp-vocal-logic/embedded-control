@@ -207,6 +207,7 @@ def format_discovery_report(report: DiscoveryReport) -> str:
     return head + "".join(
         f'\n[[probes]]\nvendor_product = "{p.vendor_product}"\n'
         f'probe_serial = "{p.probe_serial}"\nproduct_name = "{p.product_name}"\n'
+        + (f'device = "{p.device}"\n' if p.device else "")
         for p in report.probes
     )
 
@@ -232,21 +233,20 @@ def format_capability_profile(profile: CapabilityProfile) -> str:
     )
 
 
-def format_debug_snapshot(snapshot: DebugSnapshot) -> str:
+def format_debug_snapshot(snap: DebugSnapshot) -> str:
     """Serialize a DebugSnapshot into deterministic TOML with explicit provenance."""
     prov = _format_provenance(
-        snapshot.execution_source,
-        snapshot.host,
-        probe_serial=snapshot.probe_serial,
-        family=snapshot.family,
+        snap.execution_source, snap.host, probe_serial=snap.probe_serial, family=snap.family
     )
+    lr = f'lr = "0x{snap.link_register:08x}"\n' if snap.link_register is not None else ""
+    stat = f'status = "0x{snap.status_register:08x}"\n' if snap.status_register is not None else ""
     head = (
-        f'{prov}\n[registers]\npc = "0x{snapshot.program_counter:08x}"\n'
-        f'sp = "0x{snapshot.stack_pointer:08x}"\n'
+        f'{prov}\n[registers]\npc = "0x{snap.program_counter:08x}"\n'
+        f'sp = "0x{snap.stack_pointer:08x}"\n{lr}{stat}'
     )
     return head + "".join(
         f'\n[[memory_words]]\naddress = "0x{w.address:08x}"\nword = "0x{w.word:08x}"\n'
-        for w in snapshot.memory_words
+        for w in snap.memory_words
     )
 
 

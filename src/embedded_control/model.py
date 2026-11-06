@@ -11,19 +11,13 @@ REAL_HARDWARE_SOURCE, MOCKUP_SOURCE = "REAL_HARDWARE", "MOCKUP"
 VALID_SOURCES = frozenset({REAL_HARDWARE_SOURCE, MOCKUP_SOURCE})
 TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]*$")
 DEVICE_PATTERN = re.compile(r"^/dev/tty[A-Za-z0-9._-]+$")
-
-EM_ARM, EM_RISCV = 40, 243
-ELF_HEADER = struct.Struct("<16sHHIIIIIHHHHHH")
-PROGRAM_HEADER = struct.Struct("<IIIIIIII")
-SECTION_HEADER = struct.Struct("<IIIIIIIIII")
-SYMBOL_ENTRY = struct.Struct("<IIIBBH")
-PT_LOAD, ET_EXEC, SHT_SYMTAB = 1, 2, 2
+EM_ARM, EM_RISCV, PT_LOAD, ET_EXEC, SHT_SYMTAB = 40, 243, 1, 2, 2
+ELF_HEADER, SYMBOL_ENTRY = struct.Struct("<16sHHIIIIIHHHHHH"), struct.Struct("<IIIBBH")
+PROGRAM_HEADER, SECTION_HEADER = struct.Struct("<IIIIIIII"), struct.Struct("<IIIIIIIIII")
 DLT_RINGBUFFER_BYTES, DLT_RPC_RESPONSE_ID = 1452, 0x03FF
 
 
 class ControlError(Exception):
-    """Base error for domain failures that map to a specific CLI error tag (exit code 2)."""
-
     error_tag = "ERR_CONFIG"
 
 
@@ -77,34 +71,22 @@ class FamilySpec:
 RP_ADAPTER = "-f interface/cmsis-dap.cfg -c 'transport select swd' -c 'set USE_CORE 0'"
 RP2040_OPENOCD = f"openocd {RP_ADAPTER} -c 'adapter speed 5000' -f target/rp2040.cfg"
 RP2350_OPENOCD = f"openocd-rpi {RP_ADAPTER} -f target/rp2350.cfg -c 'adapter speed 5000'"
-RP2040_HEAD = ("rp2040", "2e8a:000c", EM_ARM, RP2040_OPENOCD, "swd", 0x0BC12477, 0x40000000)
-RP2350_HEAD = ("rp2350", "2e8a:000c", EM_ARM, RP2350_OPENOCD, "swd", 0x4C013477, 0x40000000)
-ESP32C6_HEAD = ("esp32c6", "303a:1001", EM_RISCV, "openocd-esp32 -f board/esp32c6-builtin.cfg")
-ESP32C6_PROBES = ("jtag", 0x0000DC25, 0x600B0850, 0x40800000, 0x60090000, (0x100, 0x80))
 RP2040_MEM = {"flash": Region(0x10000000, 0x200000), "sram": Region(0x20000000, 0x42000)}
 RP2350_MEM = {"flash": Region(0x10000000, 0x400000), "sram": Region(0x20000000, 0x82000)}
+RP2040_SPEC = ("rp2040", "2e8a:000c", EM_ARM, RP2040_OPENOCD, "swd", 0x0BC12477, 0x40000000)
+RP2350_SPEC = ("rp2350", "2e8a:000c", EM_ARM, RP2350_OPENOCD, "swd", 0x4C013477, 0x40000000)
+ESP32C6_SPEC = ("esp32c6", "303a:1001", EM_RISCV, "openocd-esp32 -f board/esp32c6-builtin.cfg")
+RP2040_TAIL = (0x20000000, 0x4001C000, (8, 4), RP2040_MEM, 0x4005B000, (0x4000C000, 0x100))
+RP2350_TAIL = (0x20000000, 0x40038000, (8, 4), RP2350_MEM, 0x400DB000, (0x40020000, 0x200200))
+ESP32C6_TAIL = ("jtag", 0x0000DC25, 0x600B0850, 0x40800000, 0x60090000, (0x100, 0x80))
 FAMILY_SPECS: dict[str, FamilySpec] = {
-    "rp2040": FamilySpec(
-        *RP2040_HEAD, 0x20000000, 0x4001C000, (8, 4), RP2040_MEM, 0x4005B000, (0x4000C000, 0x100)
-    ),
-    "rp2350": FamilySpec(
-        *RP2350_HEAD,
-        0x20000000,
-        0x40038000,
-        (8, 4),
-        RP2350_MEM,
-        0x400DB000,
-        (0x40020000, 0x200200),
-    ),
-    "esp32c6": FamilySpec(*ESP32C6_HEAD, *ESP32C6_PROBES, {"sram": Region(0x40800000, 0x80000)}),
+    "rp2040": FamilySpec(*RP2040_SPEC, *RP2040_TAIL),
+    "rp2350": FamilySpec(*RP2350_SPEC, *RP2350_TAIL),
+    "esp32c6": FamilySpec(*ESP32C6_SPEC, *ESP32C6_TAIL, {"sram": Region(0x40800000, 0x80000)}),
 }
 VARIANT_FAMILIES = {"pico": "rp2040", "pico_w": "rp2040", "pico2": "rp2350", "pico2_w": "rp2350"}
-PICO_RESERVED, PICO_W_RESERVED = (23, 24, 29), (23, 24, 25, 29)
 VARIANT_RESERVED_PINS: dict[str, tuple[int, ...]] = {
-    "pico": PICO_RESERVED,
-    "pico_w": PICO_W_RESERVED,
-    "pico2": PICO_RESERVED,
-    "pico2_w": PICO_W_RESERVED,
+    v: (23, 24, 25, 29) if "_w" in v else (23, 24, 29) for v in VARIANT_FAMILIES
 }
 
 
@@ -113,6 +95,7 @@ class DiscoveredProbe:
     vendor_product: str
     probe_serial: str
     product_name: str
+    device: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +139,8 @@ class DebugSnapshot:
     program_counter: int
     stack_pointer: int
     memory_words: tuple[MemoryWord, ...]
+    link_register: int | None = None
+    status_register: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,12 +226,37 @@ def parse_elf_header(raw: bytes) -> tuple[int, ...]:
     return ELF_HEADER.unpack_from(raw)
 
 
+def _extract_symtab(raw: bytes) -> tuple[bytes, bytes]:
+    shoff, *_, shentsize, shnum, _ = parse_elf_header(raw)[6:]
+    if shnum == 0 or shentsize != SECTION_HEADER.size or shoff + shnum * shentsize > len(raw):
+        raise ImageError("ELF section header table is missing or truncated")
+    secs = list(SECTION_HEADER.iter_unpack(raw[shoff : shoff + shnum * shentsize]))
+    for _, sh_type, _, _, off, size, link, *_ in secs:
+        if sh_type == SHT_SYMTAB and 0 <= link < len(secs):
+            return raw[off : off + size], raw[secs[link][4] : secs[link][4] + secs[link][5]]
+    raise ImageError("ELF image has no SHT_SYMTAB symbol table")
+
+
+def parse_elf_symbol(
+    raw_elf: bytes, symbol_name: str, expected_size: int | None = DLT_RINGBUFFER_BYTES
+) -> int:
+    """Return the address of a symbol in a 32-bit little-endian ELF."""
+    symtab, strtab = _extract_symtab(raw_elf)
+    target, limit = symbol_name.encode("ascii") + b"\x00", len(symtab) - (len(symtab) % 16)
+    matches = [
+        (addr, size)
+        for off, addr, size, *_ in SYMBOL_ENTRY.iter_unpack(symtab[:limit])
+        if addr != 0 and strtab[off : off + len(target)] == target
+    ]
+    if len(matches) != 1 or (expected_size and matches[0][1] not in (0, expected_size)):
+        raise ValueError(f"symbol '{symbol_name}' missing, ambiguous, or wrong size")
+    return matches[0][0]
+
+
 def require_real_hardware(profile: CapabilityProfile) -> None:
     """Reject any profile not extracted from REAL_HARDWARE."""
     if (src := profile.execution_source) != REAL_HARDWARE_SOURCE:
-        raise ProvenanceError(
-            f"profile execution_source is '{src}'; '{REAL_HARDWARE_SOURCE}' is required"
-        )
+        raise ProvenanceError(f"profile execution_source is '{src}'; '{REAL_HARDWARE_SOURCE}' only")
 
 
 def resolve_region(spec: FamilySpec, memory: str) -> Region:
@@ -270,25 +280,20 @@ def _check_signal(
     return [f"signals[{index}] ({sig.name}): {msg}" for failed, msg in rules if failed]
 
 
-def _check_duplicates(section: str, label: str, entries: Sequence[object]) -> list[str]:
-    return [
-        f"{section}[{index}]: duplicate {label} {entry!r}"
-        for index, entry in enumerate(entries)
-        if entries.index(entry) < index
-    ]
+def _check_duplicates(sec: str, key: str, seq: Sequence[object]) -> list[str]:
+    return [f"{sec}[{i}]: duplicate {key} {e!r}" for i, e in enumerate(seq) if seq.index(e) < i]
 
 
-def check_wiring(profile: CapabilityProfile, board: Board) -> list[str]:
+def check_wiring(prof: CapabilityProfile, board: Board) -> list[str]:
     """Return capability violations for planned board, signals, and tasks against profile."""
-    mismatch = f"board ({board.name}): family '{board.family}' != '{profile.family}'"
+    mismatch = f"board ({board.name}): family '{board.family}' != '{prof.family}'"
     expected = VARIANT_FAMILIES.get(board.variant, board.family)
     variant_mismatch = f"board ({board.name}): variant '{board.variant}' requires '{expected}'"
-    signals = board.signals
     return [
-        *([mismatch] if board.family and board.family != profile.family else []),
+        *([mismatch] if board.family and board.family != prof.family else []),
         *([variant_mismatch] if board.variant and expected != board.family else []),
-        *(v for i, s in enumerate(signals) for v in _check_signal(i, s, profile, board.variant)),
-        *_check_duplicates("signals", "name", [s.name for s in signals]),
-        *_check_duplicates("signals", "pin", [s.pin for s in signals]),
+        *(v for i, s in enumerate(board.signals) for v in _check_signal(i, s, prof, board.variant)),
+        *_check_duplicates("signals", "name", [s.name for s in board.signals]),
+        *_check_duplicates("signals", "pin", [s.pin for s in board.signals]),
         *_check_duplicates("tasks", "name", [t.name for t in board.tasks]),
     ]

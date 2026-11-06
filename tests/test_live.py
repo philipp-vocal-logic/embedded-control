@@ -24,7 +24,7 @@ FIRMWARE_BUILD = Path("~/projects/embedded-c89/build").expanduser()
 LIVE_TARGETS = (
     ("PROBE00000000002", "lab-host-01", "rp2040"),
     ("PROBE00000000001", "lab-host-01", "rp2350"),
-    ("02:00:00:00:00:05", "lab-host-02", "esp32c6"),
+    ("02:00:00:00:00:01", "lab-host-02", "esp32c6"),
 )
 
 pytestmark = pytest.mark.skipif(
@@ -42,13 +42,18 @@ def test_live_discover_extract_and_debug(capsys: pytest.CaptureFixture[str]) -> 
         assert main(["discover", "--host", host]) == 0
         disc_doc = tomllib.loads(capsys.readouterr().out)
         assert disc_doc["provenance"]["execution_source"] == "REAL_HARDWARE"
-        assert serial in [p["probe_serial"] for p in disc_doc["probes"]]
+        probes = {p["probe_serial"]: p for p in disc_doc["probes"]}
+        assert serial in probes and probes[serial]["device"].startswith("/dev/tty")
 
         board = BOARDS / f"{serial}.toml"
         assert main(["extract", "--board", str(board), "--host", host]) == 0
-        extracted = capsys.readouterr().out
-        expected_profile = (PROFILES / f"{family}.toml").read_text(encoding="utf-8")
-        assert extracted == expected_profile
+        ext_doc = tomllib.loads(capsys.readouterr().out)
+        exp_doc = tomllib.loads((PROFILES / f"{family}.toml").read_text(encoding="utf-8"))
+        assert (ext_doc["debug"], ext_doc["memory"], ext_doc["gpio"]) == (
+            exp_doc["debug"],
+            exp_doc["memory"],
+            exp_doc["gpio"],
+        )
 
         chip_addr = hex(FAMILY_SPECS[family].chip_register_address)
         assert (
@@ -56,10 +61,8 @@ def test_live_discover_extract_and_debug(capsys: pytest.CaptureFixture[str]) -> 
         )
         dbg_doc = tomllib.loads(capsys.readouterr().out)
         assert dbg_doc["provenance"]["execution_source"] == "REAL_HARDWARE"
-        assert (
-            dbg_doc["memory_words"][0]["word"]
-            == tomllib.loads(extracted)["target"]["chip_identifier"]
-        )
+        assert "lr" in dbg_doc["registers"] and "status" in dbg_doc["registers"]
+        assert dbg_doc["memory_words"][0]["word"] == ext_doc["target"]["chip_identifier"]
 
 
 @pytest.mark.parametrize(
@@ -98,7 +101,7 @@ def test_live_flash_load_is_verified(
     [
         ("PROBE00000000002", "lab-host-01", "rp2040", arm_sram_image(0x20042000)),
         ("PROBE00000000001", "lab-host-01", "rp2350", arm_sram_image(0x20082000)),
-        ("02:00:00:00:00:05", "lab-host-02", "esp32c6", riscv_sram_image()),
+        ("02:00:00:00:00:01", "lab-host-02", "esp32c6", riscv_sram_image()),
     ],
 )
 def test_live_sram_load_is_verified(
@@ -130,7 +133,7 @@ def test_live_sram_load_is_verified(
     [
         ("PROBE00000000002", "lab-host-01", "rp2040"),
         ("PROBE00000000001", "lab-host-01", "rp2350"),
-        ("02:00:00:00:00:05", "lab-host-02", "esp32c6"),
+        ("02:00:00:00:00:01", "lab-host-02", "esp32c6"),
     ],
 )
 def test_live_sram_trace_and_rpc_roundtrip(

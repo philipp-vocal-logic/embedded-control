@@ -8,19 +8,14 @@ from pathlib import Path
 
 from embedded_control.config import load_board
 from embedded_control.model import (
-    DLT_RINGBUFFER_BYTES,
     DLT_RPC_RESPONSE_ID,
     FAMILY_SPECS,
-    SECTION_HEADER,
-    SHT_SYMTAB,
-    SYMBOL_ENTRY,
     DltPacket,
-    ImageError,
     ProtocolError,
     RingbufferState,
     RpcReport,
     TraceReport,
-    parse_elf_header,
+    parse_elf_symbol,
 )
 from embedded_control.probe import (
     CommandRunner,
@@ -168,35 +163,6 @@ def parse_service_id(raw_service: str) -> int:
     if not 0 <= service_id <= 0xFFFFFFFF:
         raise ValueError(f"service_id out of 32-bit range: '{raw_service}'")
     return service_id
-
-
-def _extract_symtab(raw: bytes) -> tuple[bytes, bytes]:
-    fields = parse_elf_header(raw)
-    shoff, shentsize, shnum = fields[6], fields[11], fields[12]
-    table_end = shoff + shnum * shentsize
-    if shnum == 0 or shentsize != SECTION_HEADER.size or table_end > len(raw):
-        raise ImageError("ELF section header table is missing or truncated")
-    sections = list(SECTION_HEADER.iter_unpack(raw[shoff:table_end]))
-    for _, sh_type, _, _, sh_off, sh_size, sh_link, *_ in sections:
-        if sh_type == SHT_SYMTAB and 0 <= sh_link < len(sections):
-            string_offset, string_size = sections[sh_link][4], sections[sh_link][5]
-            return raw[sh_off : sh_off + sh_size], raw[string_offset : string_offset + string_size]
-    raise ImageError("ELF image has no SHT_SYMTAB symbol table")
-
-
-def parse_elf_symbol(raw_elf: bytes, symbol_name: str) -> int:
-    """Return the address of a dlt_ringbuffer symbol in a 32-bit little-endian ELF."""
-    symtab, strtab = _extract_symtab(raw_elf)
-    target = symbol_name.encode("ascii") + b"\x00"
-    usable = symtab[: len(symtab) - (len(symtab) % SYMBOL_ENTRY.size)]
-    matches = [
-        (addr, size)
-        for name_off, addr, size, *_ in SYMBOL_ENTRY.iter_unpack(usable)
-        if addr != 0 and strtab[name_off : name_off + len(target)] == target
-    ]
-    if len(matches) != 1 or matches[0][1] not in (0, DLT_RINGBUFFER_BYTES):
-        raise ValueError(f"symbol '{symbol_name}' missing, ambiguous, or wrong size")
-    return matches[0][0]
 
 
 def trace_sram(

@@ -7,17 +7,20 @@ from pathlib import Path
 
 import pytest
 
+from elf_fixtures import build_elf_with_symbols
 from embedded_control.evaluator import (
     KNOWN_DEBUG_USB_IDS,
     _build_extract_actions,
+    check_tick_rate,
     debug_target,
+    discover_probe_device,
     discover_probes,
     extract_capability_profile,
 )
 from embedded_control.model import FAMILY_SPECS, MOCKUP_SOURCE, ProbeError
 
 MOCKUP_SYSFS_OUTPUT = (
-    b"2e8a:000c\tPROBE00000000001\tDebug Probe (CMSIS-DAP)\n"
+    b"2e8a:000c\tPROBE00000000001\tDebug Probe (CMSIS-DAP)\tttyACM0\n"
     b"303a:1001\t02:00:00:00:00:05\tUSB JTAG/serial debug unit\n"
     b"1d6b:0002\t0000:00:14.0\txHCI Host Controller\n"
 )
@@ -43,6 +46,8 @@ Info : [rp2350.dap.core0] Cortex-M33 r1p0 processor detected
 Info : [rp2350.dap.core0] target has 8 breakpoints, 4 watchpoints
 pc (/32): 0x10003384
 sp (/32): 0x20081f00
+lr (/32): 0x20000a23
+xpsr (/32): 0xa9000000
 0x40000000: 20004927 00000001
 0x20000000: 20082000
 0x40038000: 00000000 00000116 00000116 00000116 00000116 00000116 00000116 00000116
@@ -90,11 +95,20 @@ def _write_board(tmp_path: Path, family: str, serial: str) -> Path:
     return board
 
 
-def test_discover_probes_filters_supported_usb_debug_units() -> None:
+def test_discover_probes_filters_supported_usb_debug_units(tmp_path: Path) -> None:
     assert frozenset(spec.vendor_product for spec in FAMILY_SPECS.values()) == KNOWN_DEBUG_USB_IDS
-    report = discover_probes("lab-host-01", runner=_make_runner(MOCKUP_SYSFS_OUTPUT))
+    runner = _make_runner(MOCKUP_SYSFS_OUTPUT)
+    report = discover_probes("lab-host-01", runner=runner)
     assert (report.execution_source, report.host) == (MOCKUP_SOURCE, "lab-host-01")
-    assert [p.probe_serial for p in report.probes] == ["PROBE00000000001", "02:00:00:00:00:05"]
+    assert [(p.probe_serial, p.device) for p in report.probes] == [
+        ("PROBE00000000001", "/dev/ttyACM0"),
+        ("02:00:00:00:00:05", ""),
+    ]
+    board = _write_board(tmp_path, "rp2350", "PROBE00000000001")
+    assert discover_probe_device(board, "lab-host-01", runner=runner) == "/dev/ttyACM0"
+    missing_tty = _write_board(tmp_path, "esp32c6", "02:00:00:00:00:05")
+    with pytest.raises(ProbeError, match="no UART tty device"):
+        discover_probe_device(missing_tty, "lab-host-01", runner=runner)
 
 
 def test_discover_probes_fails_fast_when_supported_probes_are_absent() -> None:
@@ -163,11 +177,84 @@ def test_debug_target_reads_registers_and_memory_and_validates_bounds(tmp_path: 
         0x10003384,
         0x20081F00,
     )
+    assert (snap.link_register, snap.status_register) == (0x20000A23, 0xA9000000)
     assert [w.word for w in snap.memory_words] == [0x20004927, 0x00000001]
 
+    elf_file = tmp_path / "symbol.elf"
+    elf_file.write_bytes(build_elf_with_symbols([("tick_ms", 0x20000000, 4)]))
+    symbol_snap = debug_target(
+        board, "lab-host-01", runner=runner, image_path=elf_file, symbol="tick_ms"
+    )
+    assert symbol_snap.memory_words[0].word == 0x20082000
+
+    with pytest.raises(ValueError, match="provide either"):
+        debug_target(board, "lab-host-01", runner=runner)
     with pytest.raises(ValueError, match="4-byte aligned"):
         debug_target(board, "lab-host-01", 0x40000002, 1, runner=runner)
     with pytest.raises(ValueError, match="word_count"):
         debug_target(board, "lab-host-01", 0x40000000, 0, runner=runner)
     with pytest.raises(ProbeError, match="missing pc or sp"):
         debug_target(board, "lab-host-01", 0x40000000, 1, runner=_make_runner(b"0x40000000: 0\n"))
+
+
+def test_check_tick_rate_validates_wall_clock_rate_and_wraparound(tmp_path: Path) -> None:
+    board = _write_board(tmp_path, "rp2350", "PROBE00000000001")
+
+    def _seq_runner(words: Sequence[int]) -> object:
+        outputs = [
+            f"pc (/32): 0x10000000\nsp (/32): 0x20001000\n0x20000010: {w:08x}\n".encode()
+            for w in words
+        ]
+        return lambda argv, stdin=b"": (0, outputs.pop(0))
+
+    times = iter([10.0, 10.2, 15.0, 15.2])
+    rate, violation = check_tick_rate(
+        board,
+        "lab-host-01",
+        0x20000010,
+        seconds=5.0,
+        tolerance=0.1,
+        runner=_seq_runner([1000, 6000]),  # type: ignore[arg-type]
+        clock=lambda: next(times),
+        sleep=lambda _s: None,
+    )
+    assert rate == pytest.approx(1.0) and violation is None
+
+    wrap_times = iter([0.0, 0.0, 1.0, 1.0])
+    wrap_rate, wrap_violation = check_tick_rate(
+        board,
+        "lab-host-01",
+        0x20000010,
+        seconds=1.0,
+        tolerance=0.1,
+        runner=_seq_runner([0xFFFFFFEC, 0x000003D4]),  # type: ignore[arg-type]
+        clock=lambda: next(wrap_times),
+        sleep=lambda _s: None,
+    )
+    assert wrap_rate == pytest.approx(1.0) and wrap_violation is None
+
+    stall_times = iter([0.0, 0.0, 5.0, 5.0])
+    stall_rate, stall_violation = check_tick_rate(
+        board,
+        "lab-host-01",
+        0x20000010,
+        seconds=5.0,
+        tolerance=0.1,
+        runner=_seq_runner([500, 500]),  # type: ignore[arg-type]
+        clock=lambda: next(stall_times),
+        sleep=lambda _s: None,
+    )
+    assert stall_rate == 0.0 and stall_violation is not None and "0.00x" in stall_violation
+
+    with pytest.raises(ValueError, match="must be > 0"):
+        check_tick_rate(board, "lab-host-01", 0x20000010, seconds=0.0)
+    bad_times = iter([5.0, 5.0, 5.0, 5.0])
+    with pytest.raises(ValueError, match="did not advance"):
+        check_tick_rate(
+            board,
+            "lab-host-01",
+            0x20000010,
+            runner=_seq_runner([10, 20]),  # type: ignore[arg-type]
+            clock=lambda: next(bad_times),
+            sleep=lambda _s: None,
+        )

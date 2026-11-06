@@ -35,7 +35,7 @@ VALID_WIRING_TOML = (
     '[[tasks]]\nname = "heartbeat"\nperiod_ms = 500\noffset_ms = 0\n'
 )
 MOCKUP_SYSFS_OUTPUT = (
-    b"2e8a:000c\tPROBE00000000001\tDebug Probe (CMSIS-DAP)\n"
+    b"2e8a:000c\tPROBE00000000002\tDebug Probe (CMSIS-DAP)\tttyACM2\n"
     b"1d6b:0002\t0000:00:14.0\txHCI Host Controller\n"
 )
 MOCKUP_RP2350_OPENOCD_OUTPUT = b"""
@@ -44,6 +44,8 @@ Info : [rp2350.dap.core0] Cortex-M33 r1p0 processor detected
 Info : [rp2350.dap.core0] target has 8 breakpoints, 4 watchpoints
 pc (/32): 0x10003384
 sp (/32): 0x20081f00
+lr (/32): 0x20000a23
+xpsr (/32): 0xa9000000
 0x40000000: 20004927 00000001
 0x20000000: 20082000
 0x40038000: 00000000 00000116 00000116 00000116 00000116 00000116 00000116 00000116
@@ -97,7 +99,7 @@ def test_cli_discover_extract_and_debug_commands(
     runner = _SequenceRunner([MOCKUP_SYSFS_OUTPUT])
     assert main(["discover", "--host", "lab-host-01"], runner=runner) == 0
     disc_out = capsys.readouterr().out
-    assert 'execution_source = "MOCKUP"' in disc_out and "1d6b:0002" not in disc_out
+    assert 'device = "/dev/ttyACM2"' in disc_out and "1d6b:0002" not in disc_out
 
     board = tmp_path / "rp2350.toml"
     board.write_text(
@@ -114,15 +116,23 @@ def test_cli_discover_extract_and_debug_commands(
     capsys.readouterr()
     assert parse_capability_profile(out_file.read_text(encoding="utf-8")).core == "cortex-m33"
 
-    assert (
-        main(
-            ["debug", "--board", str(board), "--host=lab-host-01", "--read-address=0x40000000"],
-            runner=_SequenceRunner([MOCKUP_RP2350_OPENOCD_OUTPUT]),
-        )
-        == 0
-    )
+    tick_elf = tmp_path / "tick.elf"
+    tick_elf.write_bytes(build_elf_with_symbols([("tick_ms", 0x20000000, 4)]))
+    dbg_args = [
+        "debug",
+        f"--board={board}",
+        "--host=lab-host-01",
+        f"--image={tick_elf}",
+        "--symbol=tick_ms",
+    ]
+    assert main(dbg_args, runner=_SequenceRunner([MOCKUP_RP2350_OPENOCD_OUTPUT])) == 0
     debug_out = capsys.readouterr().out
-    assert 'pc = "0x10003384"' in debug_out and 'word = "0x20004927"' in debug_out
+    assert 'lr = "0x20000a23"' in debug_out and 'word = "0x20082000"' in debug_out
+
+    smoke_args = ["smoke", f"--board={board}", f"--image={tick_elf}", "--host=srv", "--seconds=0.1"]
+    smoke_runner = _SequenceRunner([MOCKUP_RP2350_OPENOCD_OUTPUT, MOCKUP_RP2350_OPENOCD_OUTPUT])
+    assert main(smoke_args, runner=smoke_runner) == 1
+    assert "[ERR_RATE]" in capsys.readouterr().out
 
 
 def test_cli_check_and_load_commands(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -219,10 +229,10 @@ def test_cli_trace_and_rpc_sram_and_uart_commands(
 
     trace_frame = encode_uart_frame(encode_packet(0x0202, (1, 3), timestamp_ms=120))
     rpc_resp = encode_uart_frame(encode_packet(DLT_RPC_RESPONSE_ID, (0, 0)))
-    uart_runner = _SequenceRunner([trace_frame, rpc_resp])
+    uart_runner = _SequenceRunner([MOCKUP_SYSFS_OUTPUT, trace_frame, rpc_resp])
     assert (
         main(
-            ["trace", "--transport", "uart", "--host", "lab-host-01", "--device", "/dev/ttyACM0"],
+            ["trace", "--transport", "uart", "--board", str(board), "--host", "lab-host-01"],
             runner=uart_runner,
         )
         == 0

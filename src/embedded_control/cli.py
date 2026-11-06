@@ -15,9 +15,15 @@ from embedded_control.config import (
     format_trace_report,
 )
 from embedded_control.dlt import parse_service_id, rpc_sram, rpc_uart, trace_sram, trace_uart
-from embedded_control.evaluator import debug_target, discover_probes, extract_capability_profile
+from embedded_control.evaluator import (
+    check_tick_rate,
+    debug_target,
+    discover_probe_device,
+    discover_probes,
+    extract_capability_profile,
+)
 from embedded_control.loader import check_target, load_checked
-from embedded_control.model import ControlError
+from embedded_control.model import ControlError, parse_elf_symbol
 from embedded_control.probe import CommandRunner, run_ssh_command
 
 
@@ -26,7 +32,7 @@ def _add_dlt_common(subcommand: argparse.ArgumentParser) -> None:
     subcommand.add_argument("--host", required=True)
     subcommand.add_argument("--board", type=Path)
     subcommand.add_argument("--image", type=Path)
-    subcommand.add_argument("--device", default="/dev/ttyACM0")
+    subcommand.add_argument("--device")
     subcommand.add_argument("--baud", type=int, default=115200)
     subcommand.add_argument("--timeout-ms", type=int, default=1000)
 
@@ -43,8 +49,17 @@ def build_parser() -> argparse.ArgumentParser:
     dbg = sub.add_parser("debug")
     dbg.add_argument("--board", required=True, type=Path)
     dbg.add_argument("--host", required=True)
-    dbg.add_argument("--read-address", required=True, type=lambda s: int(s, 0))
+    dbg.add_argument("--read-address", type=lambda s: int(s, 0))
+    dbg.add_argument("--image", type=Path)
+    dbg.add_argument("--symbol")
     dbg.add_argument("--word-count", type=int, default=1)
+    smk = sub.add_parser("smoke")
+    smk.add_argument("--board", required=True, type=Path)
+    smk.add_argument("--image", required=True, type=Path)
+    smk.add_argument("--host", required=True)
+    smk.add_argument("--seconds", type=float, default=5.0)
+    smk.add_argument("--tolerance", type=float, default=0.1)
+    smk.add_argument("--symbol", default="tick_ms")
     chk = sub.add_parser("check")
     chk.add_argument("--board", required=True, type=Path)
     chk.add_argument("--profile", type=Path)
@@ -76,17 +91,17 @@ def _require_sram(args: argparse.Namespace) -> tuple[Path, Path]:
     return args.board, args.image
 
 
+def _resolve_uart_device(args: argparse.Namespace, runner: CommandRunner) -> str:
+    if args.device:
+        return str(args.device)
+    return discover_probe_device(args.board, args.host, runner) if args.board else "/dev/ttyACM0"
+
+
 def _run_dlt(args: argparse.Namespace, context: str, runner: CommandRunner) -> int:
     if args.command == "trace":
         if args.transport == "uart":
-            report = trace_uart(
-                args.host,
-                args.device,
-                baud=args.baud,
-                limit=args.limit,
-                timeout_ms=args.timeout_ms,
-                runner=runner,
-            )
+            kw = {"baud": args.baud, "limit": args.limit, "timeout_ms": args.timeout_ms}
+            report = trace_uart(args.host, _resolve_uart_device(args, runner), **kw, runner=runner)
         else:
             board, image = _require_sram(args)
             report = trace_sram(board, image, args.host, symbol=args.symbol, runner=runner)
@@ -94,36 +109,19 @@ def _run_dlt(args: argparse.Namespace, context: str, runner: CommandRunner) -> i
         return 0
     service_id = parse_service_id(args.service)
     if args.transport == "uart":
-        rpc_report = rpc_uart(
-            args.host,
-            args.device,
-            service_id,
-            args.args,
-            baud=args.baud,
-            timeout_ms=args.timeout_ms,
-            runner=runner,
-        )
+        kw_u = {"baud": args.baud, "timeout_ms": args.timeout_ms, "runner": runner}
+        rep = rpc_uart(args.host, _resolve_uart_device(args, runner), service_id, args.args, **kw_u)
     else:
         board, image = _require_sram(args)
-        rpc_report = rpc_sram(
-            board,
-            image,
-            args.host,
-            service_id,
-            args.args,
-            wait_ms=args.wait_ms,
-            trace_symbol=args.trace_symbol,
-            rpc_symbol=args.rpc_symbol,
-            runner=runner,
+        kw_s = {"wait_ms": args.wait_ms, "trace_symbol": args.trace_symbol, "runner": runner}
+        rep = rpc_sram(
+            board, image, args.host, service_id, args.args, **kw_s, rpc_symbol=args.rpc_symbol
         )
-    if rpc_report.status != 0:
-        msg = (
-            f"service 0x{rpc_report.service_id:08x} returned status "
-            f"{rpc_report.status} (detail {rpc_report.detail})"
-        )
+    if rep.status != 0:
+        msg = f"service 0x{rep.service_id:08x} returned status {rep.status} (detail {rep.detail})"
         print(f"{context} [ERR_RPC]: {msg}")
         return 1
-    sys.stdout.write(format_rpc_report(rpc_report))
+    sys.stdout.write(format_rpc_report(rep))
     return 0
 
 
@@ -135,14 +133,22 @@ def _run_evaluator(args: argparse.Namespace, runner: CommandRunner) -> int:
         if args.output is not None:
             args.output.write_text(text, encoding="utf-8")
         sys.stdout.write(text)
+    elif args.command == "smoke":
+        addr = parse_elf_symbol(args.image.read_bytes(), args.symbol, expected_size=4)
+        kw = {"seconds": args.seconds, "tolerance": args.tolerance, "runner": runner}
+        _, violation = check_tick_rate(args.board, args.host, addr, **kw)
+        if violation is not None:
+            print(f"{args.image} [ERR_RATE]: {violation}")
+            return 1
     else:
-        snap = debug_target(args.board, args.host, args.read_address, args.word_count, runner)
+        pos = (args.board, args.host, args.read_address, args.word_count, runner)
+        snap = debug_target(*pos, image_path=args.image, symbol=args.symbol)
         sys.stdout.write(format_debug_snapshot(snap))
     return 0
 
 
 def _dispatch(args: argparse.Namespace, context: str, runner: CommandRunner) -> int:
-    if args.command in ("discover", "extract", "debug"):
+    if args.command in ("discover", "extract", "debug", "smoke"):
         return _run_evaluator(args, runner)
     if args.command in ("check", "load"):
         checked = check_target(

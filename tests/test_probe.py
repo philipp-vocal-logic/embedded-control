@@ -72,8 +72,11 @@ def test_build_ssh_openocd_and_uart_commands_validate_tokens() -> None:
 
 
 def test_parse_memory_words_and_read_ints_extract_mdw_history() -> None:
-    mdw_output = "pc (/32): 0x10003384\n0x40000000: 20004927 00000001\n0x40000000: 11111111\n"
-    assert read_registers(mdw_output) == {"pc": 0x10003384}
+    mdw_output = (
+        "pc (/32): 0x10003384\nxPSR (/32): 0x61000000\n"
+        "0x40000000: 20004927 00000001\n0x40000000: 11111111\n"
+    )
+    assert read_registers(mdw_output) == {"pc": 0x10003384, "xpsr": 0x61000000}
     words = parse_memory_words(mdw_output, 0x40000000, 2)
     assert [(w.address, w.word) for w in words] == [
         (0x40000000, 0x20004927),
