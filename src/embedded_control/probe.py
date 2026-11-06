@@ -21,6 +21,14 @@ CommandRunner = Callable[[Sequence[str], bytes], tuple[int, bytes]]
 
 MDW_LINE_PATTERN = re.compile(r"^(0x[0-9a-fA-F]{8}):\s+((?:[0-9a-fA-F]{8}\s*)+)", re.MULTILINE)
 REGISTER_PATTERN = re.compile(r"^([A-Za-z0-9_]+)\s+\(/32\):\s+(0x[0-9a-fA-F]{8})", re.MULTILINE)
+ESP32C6_EXAMINE_QUIRKS: tuple[str, ...] = (
+    "esp32c6 configure -event examine-start { irscan esp32c6.tap0 0x11; "
+    "foreach v {0x4000000006 0x4200000006 0x5c0088402a 0x1000000001} "
+    "{ drscan esp32c6.tap0 41 $v; runtest 100 }; "
+    "set r 0x[drscan esp32c6.tap0 41 0]; set ::_a0 [expr {($r >> 2) & 0xffffffff}] }",
+    "esp32c6 configure -event examine-end "
+    "{ riscv dmi_write 0x04 $::_a0; riscv dmi_write 0x17 0x23100a }",
+)
 
 
 def run_ssh_command(argv: Sequence[str], stdin: bytes = b"") -> tuple[int, bytes]:
@@ -68,9 +76,16 @@ def build_openocd_command(
     """Build a single-shot stateless OpenOCD command line for target interrogation or loading."""
     serial = validate_token("probe_serial", probe_serial)
     binary, *args = shlex.split(spec.openocd_command)
+    quirks = ESP32C6_EXAMINE_QUIRKS if spec.family == "esp32c6" else ()
     steps = ("init", "halt", *actions, "resume", "shutdown") if frame_halt else tuple(actions)
     return shlex.join(
-        [binary, "-c", f"adapter serial {serial}", *args, *(p for s in steps for p in ("-c", s))]
+        [
+            binary,
+            "-c",
+            f"adapter serial {serial}",
+            *args,
+            *(p for s in (*quirks, *steps) for p in ("-c", s)),
+        ]
     )
 
 
