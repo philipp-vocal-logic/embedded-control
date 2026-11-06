@@ -63,6 +63,8 @@ def test_openocd_configs_exist() -> None:
     assert (REPO / "openocd" / "esp32c6-quirks.cfg").is_file()
     assert (REPO / "openocd" / "cortex-m-sram.cfg").is_file()
     assert (REPO / "AGENTS.md").is_file()
+    for family in FAMILY_PIN_COUNTS:
+        assert (REPO / "quirks" / f"{family}.md").is_file()
 
 
 @pytest.mark.skipif(os.environ.get("HW_LIVE") != "1", reason="set HW_LIVE=1 for live hardware E2E")
