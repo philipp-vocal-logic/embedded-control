@@ -9,6 +9,7 @@ import pytest
 
 from elf_fixtures import build_elf_with_symbols, build_ringbuffer_words
 from embedded_control.dlt import (
+    MAX_FRAME_BYTES,
     decode_packet,
     encode_packet,
     encode_uart_frame,
@@ -172,11 +173,12 @@ def test_trace_and_rpc_sram_check_ringbuffers(tmp_path: Path) -> None:
 
 
 def test_trace_and_rpc_uart_decode_serial_frames() -> None:
-    trace_frame = encode_uart_frame(encode_packet(0x0202, (1, 3), timestamp_ms=120))
+    trace_frame = b"tail" + encode_uart_frame(encode_packet(0x0202, (1, 3), timestamp_ms=120))
     rpc_resp = encode_uart_frame(encode_packet(DLT_RPC_RESPONSE_ID, (0, 0)))
     runner = _SequenceRunner([trace_frame, rpc_resp])
     trace_rep = trace_uart("lab-host-01", "/dev/ttyACM0", runner=runner)
     assert trace_rep.packets[0].arguments == (1, 3)
+    assert f"head -c {2 * MAX_FRAME_BYTES}" in runner.calls[0][0][-1]
 
     rpc_rep = rpc_uart("lab-host-01", "/dev/ttyACM0", 0x0302, (0, 1), runner=runner)
     assert rpc_rep.status == 0

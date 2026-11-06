@@ -286,7 +286,9 @@ def trace_uart(
     """Capture and decode DLT v1 serial frames (DLS\\x01) from a remote UART over SSH."""
     if limit < 1:
         raise ValueError("'limit' must be >= 1")
-    remote = build_uart_command(device, baud, limit * MAX_FRAME_BYTES, timeout_ms, write=False)
+    remote = build_uart_command(
+        device, baud, (limit + 1) * MAX_FRAME_BYTES, timeout_ms, write=False
+    )
     packets = parse_uart_stream(run_checked_ssh(runner, build_ssh_argv(host, remote)), limit=limit)
     return TraceReport(resolve_execution_source(runner), host.strip(), "uart", None, packets)
 
