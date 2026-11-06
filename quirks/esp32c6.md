@@ -9,10 +9,12 @@
 | Property | Specification |
 | :--- | :--- |
 | **Core / Architecture** | `riscv32` (`rv32imac_zicsr`, `EM_RISCV = 243`) |
+| **Silicon & Debug IDs** | `chip_identifier = 0x19080000`, `debug_identifier = 0x0000dc25` (`JTAG tap/device ID`) |
+| **Hardware Debug Resources** | `transport = jtag`, `4` hardware breakpoints, `4` watchpoints |
 | **Flash Region** | — (SRAM execution used for bare-metal targets) |
 | **SRAM Region & Boot Rule** | `0x40800000`–`0x4086e610` (`440 KiB` usable HP SRAM; **`0x4086e610`–`0x4087ffff` is reserved by the ROM bootloader**). Entry point `esp32c6_entry` at `0x40800000`. |
-| **GPIO Pins** | `0..30` (31 pins) |
-| **Remote OpenOCD Command (`lab-host-02`)** | `openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg` + [`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg) |
+| **GPIO & Pad Base** | `GPIO_BASE = 0x60090000`, pins `0..30` (31 pins, pull-up/pull-down) |
+| **Remote OpenOCD Command (`lab-host-02`)** | `openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c "$(cat openocd/esp32c6-quirks.cfg)"` |
 
 ---
 
@@ -20,7 +22,7 @@
 
 1. **ESP32-C6 OpenOCD `a0` Clobber ([`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg))**:
    - `openocd-esp32`'s `examine()` probes unsupported `vlenb`/`mtopi` CSRs, triggering a Debug Mode exception in the ESP32-C6 Debug ROM (`0x20000000`) that overwrites `a0` (`x10`) with `0x20000000` and briefly resumes the hart unless `examine-start`/`examine-end` hooks save and restore `a0`.
-   - Always include [`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg) (or its inline `-event examine-start` / `examine-end` hooks) when attaching to a running ESP32-C6 target.
+   - [`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg) is written with `[set ...]` (no `$` variables), so `-c "$(cat openocd/esp32c6-quirks.cfg)"` (or `-c '$(cat openocd/esp32c6-quirks.cfg)'` inside GDB's `target extended-remote | ssh ...`) expands locally on the host and runs remotely over SSH without any `\$` / `\\\$` escaping.
 2. **ROM Bootloader SRAM Ceiling (`0x4086e610`)**:
    - Never link sections or place stack above `0x4086e610`; `0x4086e610`–`0x4087ffff` is used by the ESP32-C6 ROM bootloader.
 3. **GDB Pipe Ordering, `gdb_memory_map disable`, & `monitor resume` on Detach**:
@@ -42,26 +44,31 @@ riscv32-esp-elf-nm -n build/esp32c6/sram/firmware.elf
 riscv32-esp-elf-objdump -d -S build/esp32c6/sram/firmware.elf
 ```
 
-### B. Load & Boot in SRAM via OpenOCD
+### B. Load & Boot in SRAM via OpenOCD ([`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg))
 ```bash
-ssh lab-host-02 'd=$(mktemp -d) && trap "rm -rf $d" EXIT && cat > "$d/image.elf" && openocd-esp32 -c "adapter serial <probe_serial>" -f board/esp32c6-builtin.cfg -c "init; reset halt; load_image $d/image.elf; verify_image $d/image.elf; reg pc 0x40800000; resume; shutdown"' < build/esp32c6/sram/firmware.elf
+ssh lab-host-02 "d=\$(mktemp -d) && trap 'rm -rf \"\$d\"' EXIT && cd \"\$d\" && cat > image.elf && openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c '$(cat openocd/esp32c6-quirks.cfg)' -c 'init; sram_boot_esp32c6 image.elf; shutdown'" < build/esp32c6/sram/firmware.elf
 ```
 
 ### C. Source- & Struct-Aware Debugging via `gdb-multiarch` (with `a0` Preservation)
 ```bash
 gdb-multiarch -q -batch build/esp32c6/sram/firmware.elf \
-  -ex "target extended-remote | ssh lab-host-02 \"openocd-esp32 -c 'gdb_port pipe; gdb_memory_map disable; log_output /dev/null' -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c 'esp32c6 configure -event examine-start { irscan esp32c6.tap0 0x11; foreach v {0x4000000006 0x4200000006 0x5c0088402a 0x1000000001} { drscan esp32c6.tap0 41 \\\$v; runtest 100 }; set r 0x[drscan esp32c6.tap0 41 0]; set ::_a0 [expr {(\\\$r >> 2) & 0xffffffff}] }' -c 'esp32c6 configure -event examine-end { riscv dmi_write 0x04 \\\$::_a0; riscv dmi_write 0x17 0x23100a }'\"" \
+  -ex "target extended-remote | ssh lab-host-02 \"openocd-esp32 -c 'gdb_port pipe; gdb_memory_map disable; log_output /dev/null' -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c '$(cat openocd/esp32c6-quirks.cfg)'\"" \
   -ex "info reg pc sp a0" \
   -ex "p tick_ms" \
   -ex "p trace_ringbuffer" \
   -ex "monitor resume" \
   -ex "detach"
+
+# Or drive DLT trace/RPC via embedded-c89's tools/dlt_codec.py (make hw-trace / make hw-rpc HW_FAMILY=esp32c6).
 ```
 
 ### D. UART Stream Capture & Out-of-Band Reset Recovery
 ```bash
 # Read raw bytes from the board's deterministic /dev/serial/by-id/ UART path:
 ssh lab-host-02 'DEV="<uart_device>"; stty -F "$DEV" 115200 raw -echo && timeout 1.0 head -c 128 "$DEV" | xxd'
+
+# Decode AUTOSAR DLT v1 serial frames (DLS\x01) in embedded-c89:
+ssh lab-host-02 'DEV="<uart_device>"; stty -F "$DEV" 115200 raw -echo && timeout 1.5 head -c 256 "$DEV"' | uv run python tools/dlt_codec.py trace-uart --limit 1
 
 # Recover an ESP32-C6 board whose USB-JTAG (303a:1001) disappeared by pulsing EN via its paired CP2102N recovery_uart_device:
 ssh lab-host-02 'python3 -c "import fcntl, termios, time; fd = open(\"<recovery_uart_device>\", \"rb\"); fcntl.ioctl(fd, termios.TIOCMBIS, int.to_bytes(termios.TIOCM_RTS, 4, \"little\")); time.sleep(0.1); fcntl.ioctl(fd, termios.TIOCMBIC, int.to_bytes(termios.TIOCM_RTS, 4, \"little\"))"'

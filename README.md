@@ -8,7 +8,7 @@ Declarative hardware knowledge base, board wiring inventory (`boards/*.toml`), p
   - [`quirks/rp2040.md`](quirks/rp2040.md)
   - [`quirks/rp2350.md`](quirks/rp2350.md)
   - [`quirks/esp32c6.md`](quirks/esp32c6.md)
-- **[`openocd/`](openocd)**:
+- **[`openocd/`](openocd)** (`$`-free Tcl configs safe for `-c "$(cat openocd/...)"` expansion over SSH and GDB pipes):
   - [`openocd/esp32c6-quirks.cfg`](openocd/esp32c6-quirks.cfg): Preserves `a0` across `openocd-esp32`'s `examine()` CSR probe exception and provides `sram_boot_esp32c6`.
   - [`openocd/cortex-m-sram.cfg`](openocd/cortex-m-sram.cfg): Provides `sram_boot_cortex_m` to disable the watchdog and boot an SRAM ELF image by reading `[SP, Reset_Handler]` directly from target SRAM.
 
