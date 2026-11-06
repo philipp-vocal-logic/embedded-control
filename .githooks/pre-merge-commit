@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-uv run harness check
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest -q

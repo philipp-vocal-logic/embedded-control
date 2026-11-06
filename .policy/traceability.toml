@@ -1,3 +1,0 @@
-[traceability]
-requirements = ["trace/*.toml"]
-tests = ["tests/**/test_*.py"]

@@ -1,11 +1,7 @@
-[build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
-
 [project]
 name = "embedded-control"
-version = "0.1.0"
-description = "Minimal fail-fast CLI for agentic embedded hardware discovery, capability extraction, image loading, and DLT v1 tracing/RPC."
+version = "0.2.0"
+description = "Declarative hardware knowledge base, board manifests, and OpenOCD configs for direct agentic hardware control."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
@@ -14,33 +10,22 @@ dependencies = []
 [project.urls]
 Repository = "https://github.com/philipp-vocal-logic/embedded-control"
 
-[project.scripts]
-hw = "embedded_control.cli:main"
+[tool.uv]
+package = false
 
 [dependency-groups]
 dev = [
-    "project-harness",
     "pytest>=8.0",
     "ruff>=0.8",
 ]
 
-[tool.uv.sources]
-project-harness = { git = "https://github.com/philipp-vocal-logic/project-harness.git", branch = "main" }
-
-[tool.setuptools.packages.find]
-where = ["src"]
-
 [tool.pytest.ini_options]
-pythonpath = ["src", "tests"]
 testpaths = ["tests"]
 
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["src", "tests"]
+src = ["tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "C90", "N", "RUF"]
-
-[tool.ruff.lint.mccabe]
-max-complexity = 6
