@@ -28,8 +28,23 @@ SIGNAL_NAME = re.compile(r"[A-Z][A-Z0-9_]*\Z")
 TASK_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
 VARIANT_NAME = re.compile(r"[a-z0-9]+_[a-z0-9_]+\Z")
 EXPECTED_FAMILY_PROVENANCE = {
-    "rp2040": ("0x10002927", "0x0bc12477", "0x4001c000", "openocd/cortex-m-sram.cfg"),
-    "rp2350": ("0x20004927", "0x4c013477", "0x40038000", "openocd/cortex-m-sram.cfg"),
+    "rp2040": (
+        "0x10002927",
+        "0x0bc12477",
+        "0x4001c000",
+        "openocd/cortex-m-sram.cfg",
+        "Open On-Chip Debugger 0.12.0",
+        "binutils-arm-none-eabi",
+    ),
+    "rp2350": (
+        "0x20004927",
+        "0x4c013477",
+        "0x40038000",
+        "openocd/cortex-m-sram.cfg",
+        "Open On-Chip Debugger 0.12.0+dev-gcf9c0b4",
+        "cf9c0b41cd5c45b2faf01b4fd1186f160342b7b7",
+        "binutils-arm-none-eabi",
+    ),
     "esp32c6": (
         "0x19080000",
         "0x18080000",
@@ -37,13 +52,33 @@ EXPECTED_FAMILY_PROVENANCE = {
         "0x60090000",
         "0x60091000",
         "openocd/esp32c6-quirks.cfg",
+        "Open On-Chip Debugger v0.12.0-esp32-20260831",
+        "89dcf8efc32296fa5c1f1cfb0268b82a2f14ce9b9cdcf76e817c51365aee6e5a",
+        "binutils-riscv64-unknown-elf",
+        "riscv64-unknown-elf-readelf",
     ),
 }
 EXPECTED_VARIANT_PROVENANCE: dict[str, tuple[str, ...]] = {
-    "rp2040_pico": ("0x0bc12477", "10002927"),
-    "rp2350_pico2_w": ("0x4c013477", "20004927"),
-    "esp32c6_fh4": ("0x0000dc25", "19080000 00000029", "02206110", "RDID=0x164046"),
-    "esp32c6_qfn40": ("0x0000dc25", "18080000 00000000", "02206110", "RDID=0x1740c8"),
+    "rp2040_pico": ("Open On-Chip Debugger 0.12.0", "0x0bc12477", "10002927"),
+    "rp2350_pico2_w": (
+        "Open On-Chip Debugger 0.12.0+dev-gcf9c0b4",
+        "0x4c013477",
+        "20004927",
+    ),
+    "esp32c6_fh4": (
+        "Open On-Chip Debugger v0.12.0-esp32-20260831",
+        "0x0000dc25",
+        "19080000 00000029",
+        "02206110",
+        "RDID=0x164046",
+    ),
+    "esp32c6_qfn40": (
+        "Open On-Chip Debugger v0.12.0-esp32-20260831",
+        "0x0000dc25",
+        "18080000 00000000",
+        "02206110",
+        "RDID=0x1740c8",
+    ),
 }
 AGENTS_ROW = re.compile(
     r"^\|\s*\[`([^`]+)`\]\([^)]+\)\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*\[`([^`]+)`\]\([^)]+\)\s*\|$"
@@ -134,8 +169,12 @@ def test_openocd_configs_and_quirks_exist() -> None:
     assert "proc sram_boot_esp32c6" in esp_cfg
     for family, required_tokens in EXPECTED_FAMILY_PROVENANCE.items():
         text = (REPO / "quirks" / f"{family}.md").read_text(encoding="utf-8")
+        assert "riscv32-esp-elf" not in text
         for token in (*required_tokens, "tools/dlt_codec.py"):
             assert token in text
+    for doc_name in ("AGENTS.md", "README.md"):
+        doc_text = (REPO / doc_name).read_text(encoding="utf-8")
+        assert "riscv32-esp-elf" not in doc_text
     for variant in EXPECTED_VARIANT_PROVENANCE:
         family = variant.split("_", 1)[0]
         assert variant in (REPO / "quirks" / f"{family}.md").read_text(encoding="utf-8")

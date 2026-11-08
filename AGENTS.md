@@ -1,6 +1,6 @@
 # `embedded-control` — Lab Hardware Inventory & Routing Rules
 
-> **Principle (DO NOT ASSUME, MEASURE FACTS — KISS & YAGNI)**: Never assume two boards in the same family share the same package, flash, or pinout, and never trust unverified prose over live silicon. Measure hardware facts (debug TAP/DPIDR, chip/package eFuses, flash JEDEC IDs, and GPIO state) directly using the standard embedded toolchain (`openocd`, `openocd-rpi`, `openocd-esp32`, `gdb-multiarch`, `arm-none-eabi-readelf`, `arm-none-eabi-nm`, `arm-none-eabi-objdump`, `riscv32-esp-elf-readelf`, `stty`, `ssh`). Never wrap them in custom Python CLIs or error-truncating shell layers, and keep each fact in one authoritative file so it cannot rot.
+> **Principle (DO NOT ASSUME, MEASURE FACTS — KISS & YAGNI)**: Never assume two boards in the same family share the same package, flash, or pinout, and never trust unverified prose over live silicon. Measure hardware facts (debug TAP/DPIDR, chip/package eFuses, flash JEDEC IDs, and GPIO state) directly using the standard embedded toolchain (`openocd`, `openocd-rpi`, `openocd-esp32`, `gdb-multiarch`, `arm-none-eabi-readelf`, `arm-none-eabi-nm`, `arm-none-eabi-objdump`, `riscv64-unknown-elf-readelf`, `riscv64-unknown-elf-nm`, `riscv64-unknown-elf-objdump`, `stty`, `ssh`). Never wrap them in custom Python CLIs, shims, or error-truncating shell layers, and keep each fact in one authoritative file so it cannot rot.
 
 ---
 

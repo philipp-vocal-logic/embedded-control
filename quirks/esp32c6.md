@@ -17,6 +17,8 @@
 | **SRAM Region & Boot Rule** | `0x40800000`–`0x4086e610` (`440 KiB` usable HP SRAM; **`0x4086e610`–`0x4087ffff` is reserved by the ROM bootloader**). Entry point `esp32c6_entry` at `0x40800000`. |
 | **GPIO & Pad Base** | `IO_MUX_BASE = 0x60090000`, `GPIO_BASE = 0x60091000`, pins `0..30` (`31` internal pads). Reserved/unbonded: `esp32c6_fh4` = `{10, 11, 12, 13, 24..30}`, `esp32c6_qfn40` = `{12, 13, 14, 24..30}`. |
 | **Remote OpenOCD Command (`lab-host-02`)** | `openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c "$(cat openocd/esp32c6-quirks.cfg)"` |
+| **Verified Probe Version (`lab-host-02`)** | `Open On-Chip Debugger v0.12.0-esp32-20260831` (`/usr/local/bin/openocd-esp32` $\rightarrow$ `/opt/openocd-esp32/bin/openocd`; `apt` runtime: `libusb-1.0-0 libudev1 coreutils python3`) |
+| **Workstation `apt` Packages** | `gdb-multiarch` ($\ge 15.1$), `binutils-riscv64-unknown-elf` (`2.42`), `gcc-riscv64-unknown-elf` ($\ge 13.2.0`), `xxd`, `openssh-client` |
 
 ---
 
@@ -26,9 +28,16 @@
    - Both variants share USB-Serial/JTAG on `GPIO12`–`13` and SPI0/1 flash on `GPIO24`–`30`.
    - On `esp32c6_fh4` (`QFN32` with `4 MiB` in-package SiP flash), `GPIO10` and `GPIO11` are **not bonded out** to package pins (`GPIO14` is bonded out).
    - On `esp32c6_qfn40` (`QFN40` without in-package flash), `GPIO14` is **not bonded out** to any package pin (`GPIO10` and `GPIO11` are bonded out).
-2. **ESP32-C6 OpenOCD `a0` Clobber ([`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg))**:
-   - `openocd-esp32`'s `examine()` probes unsupported `vlenb`/`mtopi` CSRs, triggering a Debug Mode exception in the ESP32-C6 Debug ROM (`0x20000000`) that overwrites `a0` (`x10`) with `0x20000000` and briefly resumes the hart unless `examine-start`/`examine-end` hooks save and restore `a0`.
+2. **ESP32-C6 OpenOCD `a0` Clobber ([`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg)) & Pinned Provenance**:
+   - In `Open On-Chip Debugger v0.12.0-esp32-20260831`, `examine()` probes unsupported `vlenb`/`mtopi` CSRs, triggering a Debug Mode exception in the ESP32-C6 Debug ROM (`0x20000000`) that overwrites `a0` (`x10`) with `0x20000000` and briefly resumes the hart unless `examine-start`/`examine-end` hooks save and restore `a0`.
    - [`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg) is written with `[set ...]` (no `$` variables), so `-c "$(cat openocd/esp32c6-quirks.cfg)"` (or `-c '$(cat openocd/esp32c6-quirks.cfg)'` inside GDB's `target extended-remote | ssh ...`) expands locally on the host and runs remotely over SSH without any `\$` / `\\\$` escaping.
+   - Verified `openocd-esp32` release provenance (`v0.12.0-esp32-20260831`, `sha256: 89dcf8efc32296fa5c1f1cfb0268b82a2f14ce9b9cdcf76e817c51365aee6e5a`):
+     ```bash
+     sudo apt-get install -y libusb-1.0-0 libudev1 coreutils python3 curl
+     curl -fsSL https://github.com/espressif/openocd-esp32/releases/download/v0.12.0-esp32-20260831/openocd-esp32-linux-amd64-0.12.0-esp32-20260831.tar.gz -o /tmp/openocd-esp32.tar.gz
+     echo "89dcf8efc32296fa5c1f1cfb0268b82a2f14ce9b9cdcf76e817c51365aee6e5a  /tmp/openocd-esp32.tar.gz" | sha256sum -c -
+     sudo rm -rf /opt/openocd-esp32 && sudo tar -xzf /tmp/openocd-esp32.tar.gz -C /opt && sudo ln -sf /opt/openocd-esp32/bin/openocd /usr/local/bin/openocd-esp32
+     ```
 3. **ROM Bootloader SRAM Ceiling (`0x4086e610`)**:
    - Never link sections or place stack above `0x4086e610`; `0x4086e610`–`0x4087ffff` is used by the ESP32-C6 ROM bootloader.
 4. **GDB Pipe Ordering, `gdb_memory_map disable`, & `monitor resume` on Detach**:
@@ -45,9 +54,9 @@ Replace `<probe_serial>`, `<uart_device>`, and `<recovery_uart_device>` with the
 
 ### A. Inspect ELF Segments, Symbols, & Disassembly Locally
 ```bash
-riscv32-esp-elf-readelf -h -l build/esp32c6/sram/firmware.elf
-riscv32-esp-elf-nm -n build/esp32c6/sram/firmware.elf
-riscv32-esp-elf-objdump -d -S build/esp32c6/sram/firmware.elf
+riscv64-unknown-elf-readelf -h -l build/esp32c6/sram/firmware.elf
+riscv64-unknown-elf-nm -n build/esp32c6/sram/firmware.elf
+riscv64-unknown-elf-objdump -d -S build/esp32c6/sram/firmware.elf
 ```
 
 ### B. Load & Boot in SRAM via OpenOCD ([`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg))
