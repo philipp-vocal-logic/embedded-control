@@ -1,4 +1,4 @@
-"""Validate declarative board manifests (boards/*.toml), OpenOCD configs, and live OpenOCD E2E."""
+"""Validate untracked board cache (boards/*.toml), OpenOCD configs, quirks, and live OpenOCD E2E."""
 
 from __future__ import annotations
 
@@ -6,25 +6,24 @@ import os
 import re
 import subprocess
 import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 BOARD_PATHS = sorted((REPO / "boards").glob("*.toml"))
-FAMILY_PIN_COUNTS = {"rp2040": 30, "rp2350": 30, "esp32c6": 31}
-ESP32C6_SHARED_RESERVED_PINS = {12, 13, 24, 25, 26, 27, 28, 29, 30}
-RESERVED_PINS = {
-    "rp2040_pico": {23, 24, 29},
-    "rp2040_pico_w": {23, 24, 25, 29},
-    "rp2350_pico2": {23, 24, 29},
-    "rp2350_pico2_w": {23, 24, 25, 29},
-    "esp32c6_fh4": ESP32C6_SHARED_RESERVED_PINS | {10, 11},
-    "esp32c6_qfn40": ESP32C6_SHARED_RESERVED_PINS | {14},
+LIVE_BOARD_PATHS = BOARD_PATHS or [REPO / "boards" / "MISSING.toml"]
+REQUIRED_BOARD_KEYS = {
+    "measured_at",
+    "host",
+    "family",
+    "variant",
+    "probe_serial",
+    "uart_device",
 }
-REQUIRED_BOARD_KEYS = {"host", "family", "variant", "probe_serial", "uart_device"}
 ALLOWED_BOARD_KEYS = REQUIRED_BOARD_KEYS | {"recovery_uart_device"}
-SIGNAL_NAME = re.compile(r"[A-Z][A-Z0-9_]*\Z")
+ISO_UTC_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 VARIANT_NAME = re.compile(r"[a-z0-9]+_[a-z0-9_]+\Z")
 HOST_NAME = re.compile(r"[a-z0-9][a-z0-9.-]*\Z")
 DOC_PATHS = (
@@ -33,11 +32,22 @@ DOC_PATHS = (
     REPO / ".agents/skills/embedded-control/SKILL.md",
     *sorted((REPO / "quirks").glob("*.md")),
 )
+FORBIDDEN_DOC_TOKENS = (
+    "riscv32-esp-elf",
+    "tools/dlt_codec.py",
+    "[[tasks]]",
+    "[[signals]]",
+    "single source of truth",
+    "Single source of truth",
+)
 EXPECTED_FAMILY_PROVENANCE = {
     "rp2040": (
         "0x10002927",
         "0x0bc12477",
         "0x4001c000",
+        "GPIO25",
+        "WL_GPIO0",
+        "QSPI_SS_N",
         "openocd/cortex-m-sram.cfg",
         "Open On-Chip Debugger 0.12.0",
         "binutils-arm-none-eabi",
@@ -46,6 +56,9 @@ EXPECTED_FAMILY_PROVENANCE = {
         "0x20004927",
         "0x4c013477",
         "0x40038000",
+        "GPIO25",
+        "WL_GPIO0",
+        "QSPI_SS_N",
         "openocd/cortex-m-sram.cfg",
         "Open On-Chip Debugger 0.12.0+dev-gcf9c0b4",
         "cf9c0b41cd5c45b2faf01b4fd1186f160342b7b7",
@@ -60,6 +73,9 @@ EXPECTED_FAMILY_PROVENANCE = {
         "0x174020",
         "0x60090000",
         "0x60091000",
+        "GPIO8",
+        "GPIO9",
+        "WS2812",
         "openocd/esp32c6-quirks.cfg",
         "Open On-Chip Debugger v0.12.0-esp32-20260831",
         "89dcf8efc32296fa5c1f1cfb0268b82a2f14ce9b9cdcf76e817c51365aee6e5a",
@@ -93,62 +109,97 @@ EXPECTED_ESP32C6_FLASH_RDIDS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _check_signal(sig: dict, pin_count: int, variant: str) -> None:
-    assert SIGNAL_NAME.match(sig["name"])
-    assert 0 <= sig["pin"] < pin_count
-    assert sig["pin"] not in RESERVED_PINS[variant]
-    assert sig["dir"] in {"in", "out"}
-    assert sig["active"] in {"high", "low"}
-    assert sig.get("pull", "none") in {"none", "up", "down"}
-    if sig["dir"] == "out":
-        assert sig.get("pull", "none") == "none"
+def _validate_board_doc(
+    stem: str,
+    doc: dict,
+    doc_texts: dict[Path, str],
+    seen_serials: set[str],
+    seen_uarts: set[str],
+) -> None:
+    assert set(doc) == {"board"}
+    board = doc["board"]
+    assert REQUIRED_BOARD_KEYS <= set(board) <= ALLOWED_BOARD_KEYS
+    measured_at = board["measured_at"]
+    assert isinstance(measured_at, str) and ISO_UTC_RE.match(measured_at)
+    parsed_ts = datetime.fromisoformat(measured_at)
+    assert parsed_ts.tzinfo == UTC
+    assert HOST_NAME.match(board["host"])
+    assert board["uart_device"].startswith("/dev/serial/by-id/")
+    family = board["family"]
+    assert family in EXPECTED_FAMILY_PROVENANCE
+    variant = board["variant"]
+    assert VARIANT_NAME.match(variant)
+    assert variant.startswith(f"{family}_")
+    assert variant in EXPECTED_VARIANT_PROVENANCE
+    assert stem == f"{variant}-{board['probe_serial']}"
+    for doc_path, doc_text in doc_texts.items():
+        assert board["probe_serial"] not in doc_text, f"serial leaked into {doc_path.name}"
+        assert board["host"] not in doc_text, f"host leaked into {doc_path.name}"
+
+    assert board["probe_serial"] not in seen_serials
+    seen_serials.add(board["probe_serial"])
+    assert board["uart_device"] not in seen_uarts
+    seen_uarts.add(board["uart_device"])
+
+    if family == "esp32c6":
+        recovery = board["recovery_uart_device"]
+        assert recovery.startswith("/dev/serial/by-id/")
+        assert recovery not in seen_uarts
+        seen_uarts.add(recovery)
+    else:
+        assert "recovery_uart_device" not in board
+
+
+def test_boards_are_untracked_and_gitignored() -> None:
+    ignore_check = subprocess.run(
+        ["git", "check-ignore", "-q", "boards/rp2040_pico-EXAMPLE.toml"],
+        cwd=REPO,
+        check=False,
+    )
+    assert ignore_check.returncode == 0, "boards/*.toml must be ignored by .gitignore"
+    tracked = subprocess.run(
+        ["git", "ls-files", "boards/*.toml"],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert tracked.stdout.strip() == "", (
+        f"boards/*.toml must not be tracked in git: {tracked.stdout}"
+    )
 
 
 def test_board_manifests_are_valid() -> None:
-    assert len(BOARD_PATHS) >= 1
-    seen_serials: set[str] = set()
-    seen_uarts: set[str] = set()
     agents_text = (REPO / "AGENTS.md").read_text(encoding="utf-8")
     assert "DO NOT ASSUME, MEASURE FACTS" in agents_text
+    assert "Live silicon is the only source of truth." in agents_text
     assert "boards/<variant>-<probe_serial>.toml" in agents_text
+    assert "measured_at" in agents_text
     doc_texts = {p: p.read_text(encoding="utf-8") for p in DOC_PATHS}
 
+    synthetic_doc = {
+        "board": {
+            "measured_at": "2026-11-08T19:16:01Z",
+            "host": "lab-host-example",
+            "family": "rp2040",
+            "variant": "rp2040_pico",
+            "probe_serial": "SYNTHETIC_SERIAL_01",
+            "uart_device": "/dev/serial/by-id/usb-Synthetic_Probe_SYNTHETIC_SERIAL_01-if01",
+        }
+    }
+    _validate_board_doc(
+        "rp2040_pico-SYNTHETIC_SERIAL_01",
+        synthetic_doc,
+        doc_texts,
+        set(),
+        set(),
+    )
+
+    seen_serials: set[str] = set()
+    seen_uarts: set[str] = set()
     for path in BOARD_PATHS:
         doc = tomllib.loads(path.read_text(encoding="utf-8"))
-        assert set(doc) == {"board", "signals"}
-        board = doc["board"]
-        assert REQUIRED_BOARD_KEYS <= set(board) <= ALLOWED_BOARD_KEYS
-        assert HOST_NAME.match(board["host"])
-        assert board["uart_device"].startswith("/dev/serial/by-id/")
-        family = board["family"]
-        pin_count = FAMILY_PIN_COUNTS[family]
-        variant = board["variant"]
-        assert VARIANT_NAME.match(variant)
-        assert variant.startswith(f"{family}_")
-        assert variant in RESERVED_PINS
-        assert variant in EXPECTED_VARIANT_PROVENANCE
-        assert path.stem == f"{variant}-{board['probe_serial']}"
-        for doc_path, doc_text in doc_texts.items():
-            assert board["probe_serial"] not in doc_text, f"serial leaked into {doc_path.name}"
-            assert board["host"] not in doc_text, f"host leaked into {doc_path.name}"
-
-        assert board["probe_serial"] not in seen_serials
-        seen_serials.add(board["probe_serial"])
-        assert board["uart_device"] not in seen_uarts
-        seen_uarts.add(board["uart_device"])
-
-        if family == "esp32c6":
-            recovery = board["recovery_uart_device"]
-            assert recovery.startswith("/dev/serial/by-id/")
-            assert recovery not in seen_uarts
-            seen_uarts.add(recovery)
-
-        signals = doc["signals"]
-        assert 1 <= len(signals) <= pin_count
-        assert len({s["name"] for s in signals}) == len(signals)
-        assert len({s["pin"] for s in signals}) == len(signals)
-        for sig in signals:
-            _check_signal(sig, pin_count, variant)
+        _validate_board_doc(path.stem, doc, doc_texts, seen_serials, seen_uarts)
 
 
 def test_openocd_configs_and_quirks_exist() -> None:
@@ -164,7 +215,7 @@ def test_openocd_configs_and_quirks_exist() -> None:
     assert "proc sram_boot_esp32c6" in esp_cfg
     for family, required_tokens in EXPECTED_FAMILY_PROVENANCE.items():
         text = (REPO / "quirks" / f"{family}.md").read_text(encoding="utf-8")
-        for forbidden in ("riscv32-esp-elf", "tools/dlt_codec.py", "[[tasks]]"):
+        for forbidden in FORBIDDEN_DOC_TOKENS:
             assert forbidden not in text
         for token in required_tokens:
             assert token in text
@@ -173,8 +224,8 @@ def test_openocd_configs_and_quirks_exist() -> None:
     assert "0x600b0844" in esp_quirks
     for doc_path in DOC_PATHS:
         doc_text = doc_path.read_text(encoding="utf-8")
-        for forbidden in ("riscv32-esp-elf", "tools/dlt_codec.py", "[[tasks]]"):
-            assert forbidden not in doc_text
+        for forbidden in FORBIDDEN_DOC_TOKENS:
+            assert forbidden not in doc_text, f"{forbidden!r} found in {doc_path.name}"
     for variant in EXPECTED_VARIANT_PROVENANCE:
         family = variant.split("_", 1)[0]
         assert variant in (REPO / "quirks" / f"{family}.md").read_text(encoding="utf-8")
@@ -218,8 +269,9 @@ def _live_openocd_cmd(family: str, serial: str) -> str:
 
 
 @pytest.mark.skipif(os.environ.get("HW_LIVE") != "1", reason="set HW_LIVE=1 for live hardware E2E")
-@pytest.mark.parametrize("path", BOARD_PATHS, ids=lambda p: p.stem)
+@pytest.mark.parametrize("path", LIVE_BOARD_PATHS, ids=lambda p: p.stem)
 def test_live_e2e_devices_and_openocd(path: Path) -> None:
+    assert path.is_file(), "No untracked boards/*.toml cache files found for HW_LIVE=1 verification"
     board = tomllib.loads(path.read_text(encoding="utf-8"))["board"]
     host = board["host"]
     family = board["family"]

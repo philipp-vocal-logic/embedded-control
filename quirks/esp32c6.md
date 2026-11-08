@@ -1,6 +1,6 @@
 # `esp32c6` — Target Specifications, Quirks, & Direct Toolchain Recipes
 
-> **Board Manifests**: Look up `<host>`, `<probe_serial>`, `<uart_device>`, `<recovery_uart_device>`, `variant`, and `[[signals]]` in [`boards/esp32c6_*.toml`](../boards).
+> **Board Discovery Cache**: Look up cached `<host>`, `<probe_serial>`, `<uart_device>`, `<recovery_uart_device>`, `variant`, and `measured_at` in untracked `boards/esp32c6_*.toml`, and verify against live silicon before assuming topology is unchanged.
 
 ---
 
@@ -16,6 +16,7 @@
 | **Flash Region** | — (SRAM execution used for bare-metal targets) |
 | **SRAM Region & Boot Rule** | `0x40800000`–`0x4086e610` (`440 KiB` usable HP SRAM; **`0x4086e610`–`0x4087ffff` is reserved by the ROM bootloader**). Entry point `esp32c6_entry` at `0x40800000`. |
 | **GPIO & Pad Base** | `IO_MUX_BASE = 0x60090000`, `GPIO_BASE = 0x60091000`, pins `0..30` (`31` internal pads). Reserved/unbonded: `esp32c6_fh4` = `{10, 11, 12, 13, 24..30}`, `esp32c6_qfn40` = `{12, 13, 14, 24..30}`. |
+| **Hard-Wired PCB Peripherals** | `esp32c6_fh4` (`ESP32-C6-DevKitM-1`) & `esp32c6_qfn40` (`ESP32-C6-DevKitC-1`): `BOOT` button on `GPIO9` (`in`, active-low, hardware pull-up; boot strapping pin); on-board status indicator on `GPIO8` (`WS2812` addressable RGB LED on stock Espressif DevKits, or discrete active-high LED on carrier rigs). Any LED on `GPIO10` or `GPIO14` is external rig wiring. |
 | **Remote OpenOCD Command (`<host>`)** | `openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c "$(cat openocd/esp32c6-quirks.cfg)"` |
 | **Verified Probe Version (`<host>`)** | `Open On-Chip Debugger v0.12.0-esp32-20260831` (`openocd-esp32`; `apt` runtime: `openocd libusb-1.0-0 libudev1 coreutils python3`) |
 | **Workstation `apt` Packages** | `gdb-multiarch` ($\ge 15.1$), `binutils-riscv64-unknown-elf` (`2.42`), `gcc-riscv64-unknown-elf` ($\ge 13.2.0`), `xxd`, `openssh-client` |
@@ -44,13 +45,13 @@
    - When connecting `gdb-multiarch` to `openocd-esp32` via `target extended-remote | ssh ...`, pass `-c 'gdb_port pipe; gdb_memory_map disable; log_output /dev/null'` as the **first** `-c` flag so Tcl output doesn't corrupt the GDB RSP pipe.
    - Always run `-ex "monitor resume"` before `-ex "detach"` so the target continues executing after GDB disconnects.
 5. **Out-of-Band `EN` Recovery via Paired CP2102N (`recovery_uart_device`)**:
-   - If the built-in USB-JTAG (`303a:1001`) disappears because firmware wedged the core or reconfigured USB pins, pulse `EN` via RTS on the board's paired `recovery_uart_device` from [`boards/esp32c6_*.toml`](../boards). Never hardcode another board's CP2102N serial.
+   - If the built-in USB-JTAG (`303a:1001`) disappears because firmware wedged the core or reconfigured USB pins, pulse `EN` via RTS on the board's paired `recovery_uart_device` from `boards/esp32c6_*.toml`. Never hardcode another board's CP2102N serial.
 
 ---
 
 ## 3. Direct Standard-Tool Recipes
 
-Replace `<host>`, `<probe_serial>`, `<uart_device>`, and `<recovery_uart_device>` with the exact values from [`boards/esp32c6_*.toml`](../boards).
+Replace `<host>`, `<probe_serial>`, `<uart_device>`, and `<recovery_uart_device>` with the live-verified values from `boards/esp32c6_*.toml`.
 
 ### A. Inspect ELF Segments, Symbols, & Disassembly Locally
 ```bash
