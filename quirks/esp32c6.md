@@ -1,6 +1,6 @@
 # `esp32c6` — Target Specifications, Quirks, & Direct Toolchain Recipes
 
-> **Board Manifests**: Look up `<probe_serial>`, `<uart_device>`, `<recovery_uart_device>`, `variant`, and `[[signals]]` in [`boards/esp32c6_*.toml`](../boards) (SSH host: `lab-host-02`).
+> **Board Manifests**: Look up `<host>`, `<probe_serial>`, `<uart_device>`, `<recovery_uart_device>`, `variant`, and `[[signals]]` in [`boards/esp32c6_*.toml`](../boards).
 
 ---
 
@@ -11,13 +11,13 @@
 | **Core / Architecture** | `riscv32` (`rv32imac_zicsr`, `EM_RISCV = 243`, `misa = 0x40903105`) |
 | **Shared Silicon & Debug IDs** | `debug_identifier = 0x0000dc25` (`JTAG tap/device ID`), `SYSCON_DATE_REG` (`0x600953fc`) `= 0x02206110`, Silicon revision `v0.2` |
 | **Variant `esp32c6_fh4`** | `ESP32-C6FH4 (QFN32)` (`ESP32-C6-MINI-1`): `0x600b0850 = 0x19080000` (`PKG_VERSION = 1`), `0x600b0854 = 0x00000029` (`FLASH_CAP = 1`), SPI1 JEDEC `RDID = 0x164046` (`4 MiB` in-package XMC SiP flash) |
-| **Variant `esp32c6_qfn40`** | `ESP32-C6 (QFN40)` (`ESP32-C6-WROOM-1-N8`): `0x600b0850 = 0x18080000` (`PKG_VERSION = 0`), `0x600b0854 = 0x00000000` (`FLASH_CAP = 0`), SPI1 JEDEC `RDID = 0x1740c8` (`8 MiB` external GigaDevice flash) |
+| **Variant `esp32c6_qfn40`** | `ESP32-C6 (QFN40)` (`ESP32-C6-WROOM-1-N8`): `0x600b0850 = 0x18080000` (`PKG_VERSION = 0`), `0x600b0854 = 0x00000000` (`FLASH_CAP = 0`), SPI1 JEDEC `RDID = 0x1740c8` (`8 MiB` external GigaDevice flash) / `RDID = 0x174020` (`8 MiB` external XMC flash) |
 | **Hardware Debug Resources** | `transport = jtag`, `4` hardware breakpoints, `4` watchpoints |
 | **Flash Region** | — (SRAM execution used for bare-metal targets) |
 | **SRAM Region & Boot Rule** | `0x40800000`–`0x4086e610` (`440 KiB` usable HP SRAM; **`0x4086e610`–`0x4087ffff` is reserved by the ROM bootloader**). Entry point `esp32c6_entry` at `0x40800000`. |
 | **GPIO & Pad Base** | `IO_MUX_BASE = 0x60090000`, `GPIO_BASE = 0x60091000`, pins `0..30` (`31` internal pads). Reserved/unbonded: `esp32c6_fh4` = `{10, 11, 12, 13, 24..30}`, `esp32c6_qfn40` = `{12, 13, 14, 24..30}`. |
-| **Remote OpenOCD Command (`lab-host-02`)** | `openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c "$(cat openocd/esp32c6-quirks.cfg)"` |
-| **Verified Probe Version (`lab-host-02`)** | `Open On-Chip Debugger v0.12.0-esp32-20260831` (`/usr/local/bin/openocd-esp32` $\rightarrow$ `/opt/openocd-esp32/bin/openocd`; `apt` runtime: `libusb-1.0-0 libudev1 coreutils python3`) |
+| **Remote OpenOCD Command (`<host>`)** | `openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c "$(cat openocd/esp32c6-quirks.cfg)"` |
+| **Verified Probe Version (`<host>`)** | `Open On-Chip Debugger v0.12.0-esp32-20260831` (`openocd-esp32`; `apt` runtime: `openocd libusb-1.0-0 libudev1 coreutils python3`) |
 | **Workstation `apt` Packages** | `gdb-multiarch` ($\ge 15.1$), `binutils-riscv64-unknown-elf` (`2.42`), `gcc-riscv64-unknown-elf` ($\ge 13.2.0`), `xxd`, `openssh-client` |
 
 ---
@@ -50,7 +50,7 @@
 
 ## 3. Direct Standard-Tool Recipes
 
-Replace `<probe_serial>`, `<uart_device>`, and `<recovery_uart_device>` with the exact values from [`boards/esp32c6_*.toml`](../boards).
+Replace `<host>`, `<probe_serial>`, `<uart_device>`, and `<recovery_uart_device>` with the exact values from [`boards/esp32c6_*.toml`](../boards).
 
 ### A. Inspect ELF Segments, Symbols, & Disassembly Locally
 ```bash
@@ -61,13 +61,13 @@ riscv64-unknown-elf-objdump -d -S build/esp32c6/sram/firmware.elf
 
 ### B. Load & Boot in SRAM via OpenOCD ([`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg))
 ```bash
-ssh lab-host-02 "d=\$(mktemp -d) && trap 'rm -rf \"\$d\"' EXIT && cd \"\$d\" && cat > image.elf && openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c '$(cat openocd/esp32c6-quirks.cfg)' -c 'init; sram_boot_esp32c6 image.elf; shutdown'" < build/esp32c6/sram/firmware.elf
+ssh <host> "d=\$(mktemp -d) && trap 'rm -rf \"\$d\"' EXIT && cd \"\$d\" && cat > image.elf && openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c '$(cat openocd/esp32c6-quirks.cfg)' -c 'init; sram_boot_esp32c6 image.elf; shutdown'" < build/esp32c6/sram/firmware.elf
 ```
 
 ### C. Source- & Struct-Aware Debugging via `gdb-multiarch` (with `a0` Preservation)
 ```bash
 gdb-multiarch -q -batch build/esp32c6/sram/firmware.elf \
-  -ex "target extended-remote | ssh lab-host-02 \"openocd-esp32 -c 'gdb_port pipe; gdb_memory_map disable; log_output /dev/null' -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c '$(cat openocd/esp32c6-quirks.cfg)'\"" \
+  -ex "target extended-remote | ssh <host> \"openocd-esp32 -c 'gdb_port pipe; gdb_memory_map disable; log_output /dev/null' -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c '$(cat openocd/esp32c6-quirks.cfg)'\"" \
   -ex "info reg pc sp a0" \
   -ex "monitor resume" \
   -ex "detach"
@@ -76,13 +76,13 @@ gdb-multiarch -q -batch build/esp32c6/sram/firmware.elf \
 ### D. UART Stream Capture & Out-of-Band Reset Recovery
 ```bash
 # Read raw bytes from the board's deterministic /dev/serial/by-id/ UART path:
-ssh lab-host-02 'DEV="<uart_device>"; stty -F "$DEV" 115200 raw -echo && timeout 1.0 head -c 128 "$DEV" | xxd'
+ssh <host> 'DEV="<uart_device>"; stty -F "$DEV" 115200 raw -echo && timeout 1.0 head -c 128 "$DEV" | xxd'
 
 # Recover an ESP32-C6 board whose USB-JTAG (303a:1001) disappeared by pulsing EN via its paired CP2102N recovery_uart_device:
-ssh lab-host-02 'python3 -c "import fcntl, os, termios, time; fd = os.open(\"<recovery_uart_device>\", os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK); fcntl.ioctl(fd, termios.TIOCMBIS, int.to_bytes(termios.TIOCM_RTS, 4, \"little\")); time.sleep(0.1); fcntl.ioctl(fd, termios.TIOCMBIC, int.to_bytes(termios.TIOCM_RTS, 4, \"little\")); os.close(fd)"'
+ssh <host> 'python3 -c "import fcntl, os, termios, time; fd = os.open(\"<recovery_uart_device>\", os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK); fcntl.ioctl(fd, termios.TIOCMBIS, int.to_bytes(termios.TIOCM_RTS, 4, \"little\")); time.sleep(0.1); fcntl.ioctl(fd, termios.TIOCMBIC, int.to_bytes(termios.TIOCM_RTS, 4, \"little\")); os.close(fd)"'
 ```
 
 ### E. Measure Silicon, eFuse Package, & SPI1 Flash JEDEC IDs via OpenOCD
 ```bash
-ssh lab-host-02 "openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c '$(cat openocd/esp32c6-quirks.cfg)' -c 'init; halt; echo [mdw 0x600b0844 2]; echo [mdw 0x600b0850 2]; echo [mdw 0x600953fc 1]; set u1 [mrw 0x60003018]; set u2 [mrw 0x60003020]; mww 0x60003028 23; mww 0x60003018 0x90000000; mww 0x60003020 0x7000009f; mww 0x60003058 0; mww 0x60003000 0x40000; sleep 10; echo [format \"RDID=0x%06x\" [expr {[mrw 0x60003058] & 0xffffff}]]; mww 0x60003018 [set u1]; mww 0x60003020 [set u2]; resume; shutdown'"
+ssh <host> "openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c '$(cat openocd/esp32c6-quirks.cfg)' -c 'init; halt; echo [mdw 0x600b0844 2]; echo [mdw 0x600b0850 2]; echo [mdw 0x600953fc 1]; set c1 [mrw 0x60003008]; set u1 [mrw 0x60003018]; set u2 [mrw 0x60003020]; mww 0x60003008 0; mww 0x60003028 23; mww 0x60003018 0x90000000; mww 0x60003020 0x7000009f; mww 0x60003058 0; mww 0x60003000 0x40000; sleep 10; echo [format \"RDID=0x%06x\" [expr {[mrw 0x60003058] & 0xffffff}]]; mww 0x60003008 [set c1]; mww 0x60003018 [set u1]; mww 0x60003020 [set u2]; resume; shutdown'"
 ```

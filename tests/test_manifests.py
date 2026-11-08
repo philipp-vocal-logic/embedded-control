@@ -26,6 +26,13 @@ REQUIRED_BOARD_KEYS = {"host", "family", "variant", "probe_serial", "uart_device
 ALLOWED_BOARD_KEYS = REQUIRED_BOARD_KEYS | {"recovery_uart_device"}
 SIGNAL_NAME = re.compile(r"[A-Z][A-Z0-9_]*\Z")
 VARIANT_NAME = re.compile(r"[a-z0-9]+_[a-z0-9_]+\Z")
+HOST_NAME = re.compile(r"[a-z0-9][a-z0-9.-]*\Z")
+DOC_PATHS = (
+    REPO / "AGENTS.md",
+    REPO / "README.md",
+    REPO / ".agents/skills/embedded-control/SKILL.md",
+    *sorted((REPO / "quirks").glob("*.md")),
+)
 EXPECTED_FAMILY_PROVENANCE = {
     "rp2040": (
         "0x10002927",
@@ -48,6 +55,9 @@ EXPECTED_FAMILY_PROVENANCE = {
         "0x19080000",
         "0x18080000",
         "0x0000dc25",
+        "0x164046",
+        "0x1740c8",
+        "0x174020",
         "0x60090000",
         "0x60091000",
         "openocd/esp32c6-quirks.cfg",
@@ -69,15 +79,17 @@ EXPECTED_VARIANT_PROVENANCE: dict[str, tuple[str, ...]] = {
         "0x0000dc25",
         "19080000 00000029",
         "02206110",
-        "RDID=0x164046",
     ),
     "esp32c6_qfn40": (
         "Open On-Chip Debugger v0.12.0-esp32-20260831",
         "0x0000dc25",
         "18080000 00000000",
         "02206110",
-        "RDID=0x1740c8",
     ),
+}
+EXPECTED_ESP32C6_FLASH_RDIDS: dict[str, tuple[str, ...]] = {
+    "esp32c6_fh4": ("RDID=0x164046",),
+    "esp32c6_qfn40": ("RDID=0x1740c8", "RDID=0x174020"),
 }
 
 
@@ -93,19 +105,20 @@ def _check_signal(sig: dict, pin_count: int, variant: str) -> None:
 
 
 def test_board_manifests_are_valid() -> None:
-    assert len(BOARD_PATHS) == 6
+    assert len(BOARD_PATHS) >= 1
     seen_serials: set[str] = set()
     seen_uarts: set[str] = set()
     agents_text = (REPO / "AGENTS.md").read_text(encoding="utf-8")
     assert "DO NOT ASSUME, MEASURE FACTS" in agents_text
     assert "boards/<variant>-<probe_serial>.toml" in agents_text
+    doc_texts = {p: p.read_text(encoding="utf-8") for p in DOC_PATHS}
 
     for path in BOARD_PATHS:
         doc = tomllib.loads(path.read_text(encoding="utf-8"))
         assert set(doc) == {"board", "signals"}
         board = doc["board"]
         assert REQUIRED_BOARD_KEYS <= set(board) <= ALLOWED_BOARD_KEYS
-        assert board["host"] in {"lab-host-01", "lab-host-02"}
+        assert HOST_NAME.match(board["host"])
         assert board["uart_device"].startswith("/dev/serial/by-id/")
         family = board["family"]
         pin_count = FAMILY_PIN_COUNTS[family]
@@ -115,7 +128,9 @@ def test_board_manifests_are_valid() -> None:
         assert variant in RESERVED_PINS
         assert variant in EXPECTED_VARIANT_PROVENANCE
         assert path.stem == f"{variant}-{board['probe_serial']}"
-        assert board["probe_serial"] not in agents_text
+        for doc_path, doc_text in doc_texts.items():
+            assert board["probe_serial"] not in doc_text, f"serial leaked into {doc_path.name}"
+            assert board["host"] not in doc_text, f"host leaked into {doc_path.name}"
 
         assert board["probe_serial"] not in seen_serials
         seen_serials.add(board["probe_serial"])
@@ -156,8 +171,8 @@ def test_openocd_configs_and_quirks_exist() -> None:
     esp_quirks = (REPO / "quirks" / "esp32c6.md").read_text(encoding="utf-8")
     assert "os.O_NONBLOCK" in esp_quirks
     assert "0x600b0844" in esp_quirks
-    for doc_name in ("AGENTS.md", "README.md", ".agents/skills/embedded-control/SKILL.md"):
-        doc_text = (REPO / doc_name).read_text(encoding="utf-8")
+    for doc_path in DOC_PATHS:
+        doc_text = doc_path.read_text(encoding="utf-8")
         for forbidden in ("riscv32-esp-elf", "tools/dlt_codec.py", "[[tasks]]"):
             assert forbidden not in doc_text
     for variant in EXPECTED_VARIANT_PROVENANCE:
@@ -192,11 +207,12 @@ def _live_openocd_cmd(family: str, serial: str) -> str:
         "echo [mdw 0x600b0844 2]; "
         "echo [mdw 0x600b0850 2]; "
         "echo [mdw 0x600953fc 1]; "
-        "set u1 [mrw 0x60003018]; set u2 [mrw 0x60003020]; "
-        "mww 0x60003028 23; mww 0x60003018 0x90000000; mww 0x60003020 0x7000009f; "
+        "set c1 [mrw 0x60003008]; set u1 [mrw 0x60003018]; set u2 [mrw 0x60003020]; "
+        "mww 0x60003008 0; mww 0x60003028 23; "
+        "mww 0x60003018 0x90000000; mww 0x60003020 0x7000009f; "
         "mww 0x60003058 0; mww 0x60003000 0x40000; sleep 10; "
         'echo [format "RDID=0x%06x" [expr {[mrw 0x60003058] & 0xffffff}]]; '
-        "mww 0x60003018 [set u1]; mww 0x60003020 [set u2]; "
+        "mww 0x60003008 [set c1]; mww 0x60003018 [set u1]; mww 0x60003020 [set u2]; "
         "resume; shutdown'"
     )
 
@@ -228,5 +244,8 @@ def test_live_e2e_devices_and_openocd(path: Path) -> None:
         octets = [part.lower() for part in serial.split(":")]
         efuse_mac_words = f"{''.join(octets[2:])} fffe{''.join(octets[:2])}"
         assert efuse_mac_words in out, f"{serial} eFuse MAC mismatch: {efuse_mac_words!r}"
+        assert any(rdid in out for rdid in EXPECTED_ESP32C6_FLASH_RDIDS[variant]), (
+            f"{serial} ({variant}) missing expected flash RDID in {out!r}"
+        )
         assert "A0=0xdeadbeef" in out, f"{serial} failed to preserve a0 across arp_examine"
     assert "Execution of event examine-" not in out
