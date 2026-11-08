@@ -1,6 +1,6 @@
 # `esp32c6` — Target Specifications, Quirks, & Direct Toolchain Recipes
 
-> **Board Manifests**: Look up `<probe_serial>`, `<uart_device>`, `<recovery_uart_device>`, `variant`, and `[[signals]]` in [`boards/<serial>.toml`](../boards) via [`AGENTS.md`](../AGENTS.md) (SSH host: `lab-host-02`).
+> **Board Manifests**: Look up `<probe_serial>`, `<uart_device>`, `<recovery_uart_device>`, `variant`, and `[[signals]]` in [`boards/esp32c6_*.toml`](../boards) (SSH host: `lab-host-02`).
 
 ---
 
@@ -44,13 +44,13 @@
    - When connecting `gdb-multiarch` to `openocd-esp32` via `target extended-remote | ssh ...`, pass `-c 'gdb_port pipe; gdb_memory_map disable; log_output /dev/null'` as the **first** `-c` flag so Tcl output doesn't corrupt the GDB RSP pipe.
    - Always run `-ex "monitor resume"` before `-ex "detach"` so the target continues executing after GDB disconnects.
 5. **Out-of-Band `EN` Recovery via Paired CP2102N (`recovery_uart_device`)**:
-   - If the built-in USB-JTAG (`303a:1001`) disappears because firmware wedged the core or reconfigured USB pins, pulse `EN` via RTS on the board's paired `recovery_uart_device` from [`boards/<serial>.toml`](../boards). Never hardcode another board's CP2102N serial.
+   - If the built-in USB-JTAG (`303a:1001`) disappears because firmware wedged the core or reconfigured USB pins, pulse `EN` via RTS on the board's paired `recovery_uart_device` from [`boards/esp32c6_*.toml`](../boards). Never hardcode another board's CP2102N serial.
 
 ---
 
 ## 3. Direct Standard-Tool Recipes
 
-Replace `<probe_serial>`, `<uart_device>`, and `<recovery_uart_device>` with the exact values from [`boards/<serial>.toml`](../boards).
+Replace `<probe_serial>`, `<uart_device>`, and `<recovery_uart_device>` with the exact values from [`boards/esp32c6_*.toml`](../boards).
 
 ### A. Inspect ELF Segments, Symbols, & Disassembly Locally
 ```bash

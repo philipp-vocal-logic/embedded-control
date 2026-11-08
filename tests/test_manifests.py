@@ -22,7 +22,7 @@ RESERVED_PINS = {
     "esp32c6_fh4": ESP32C6_SHARED_RESERVED_PINS | {10, 11},
     "esp32c6_qfn40": ESP32C6_SHARED_RESERVED_PINS | {14},
 }
-REQUIRED_BOARD_KEYS = {"name", "host", "family", "variant", "probe_serial", "uart_device"}
+REQUIRED_BOARD_KEYS = {"host", "family", "variant", "probe_serial", "uart_device"}
 ALLOWED_BOARD_KEYS = REQUIRED_BOARD_KEYS | {"recovery_uart_device"}
 SIGNAL_NAME = re.compile(r"[A-Z][A-Z0-9_]*\Z")
 TASK_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
@@ -80,9 +80,6 @@ EXPECTED_VARIANT_PROVENANCE: dict[str, tuple[str, ...]] = {
         "RDID=0x1740c8",
     ),
 }
-AGENTS_ROW = re.compile(
-    r"^\|\s*\[`([^`]+)`\]\([^)]+\)\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*\[`([^`]+)`\]\([^)]+\)\s*\|$"
-)
 
 
 def _check_signal(sig: dict, pin_count: int, variant: str) -> None:
@@ -96,18 +93,19 @@ def _check_signal(sig: dict, pin_count: int, variant: str) -> None:
         assert sig.get("pull", "none") == "none"
 
 
-def test_board_manifests_and_agents_index_are_valid() -> None:
+def test_board_manifests_are_valid() -> None:
     paths = sorted((REPO / "boards").glob("*.toml"))
     assert len(paths) == 6
     seen_serials: set[str] = set()
     seen_uarts: set[str] = set()
-    manifest_rows: set[tuple[str, str, str, str, str]] = set()
+    agents_text = (REPO / "AGENTS.md").read_text(encoding="utf-8")
+    assert "DO NOT ASSUME, MEASURE FACTS" in agents_text
+    assert "boards/<variant>-<probe_serial>.toml" in agents_text
 
     for path in paths:
         doc = tomllib.loads(path.read_text(encoding="utf-8"))
         board = doc["board"]
         assert REQUIRED_BOARD_KEYS <= set(board) <= ALLOWED_BOARD_KEYS
-        assert board["name"] == path.stem == board["probe_serial"]
         assert board["host"] in {"lab-host-01", "lab-host-02"}
         assert board["uart_device"].startswith("/dev/serial/by-id/")
         family = board["family"]
@@ -117,6 +115,8 @@ def test_board_manifests_and_agents_index_are_valid() -> None:
         assert variant.startswith(f"{family}_")
         assert variant in RESERVED_PINS
         assert variant in EXPECTED_VARIANT_PROVENANCE
+        assert path.stem == f"{variant}-{board['probe_serial']}"
+        assert board["probe_serial"] not in agents_text
 
         assert board["probe_serial"] not in seen_serials
         seen_serials.add(board["probe_serial"])
@@ -143,17 +143,6 @@ def test_board_manifests_and_agents_index_are_valid() -> None:
             assert TASK_NAME.match(task["name"])
             assert task["period_ms"] >= 1
             assert 0 <= task["offset_ms"] < task["period_ms"]
-
-        manifest_rows.add(
-            (f"boards/{path.name}", board["host"], family, variant, f"quirks/{family}.md")
-        )
-
-    agents_text = (REPO / "AGENTS.md").read_text(encoding="utf-8")
-    assert "DO NOT ASSUME, MEASURE FACTS" in agents_text
-    agents_rows = {
-        m.groups() for line in agents_text.splitlines() if (m := AGENTS_ROW.match(line.strip()))
-    }
-    assert agents_rows == manifest_rows
 
 
 def test_openocd_configs_and_quirks_exist() -> None:
