@@ -3,7 +3,7 @@
 Declarative hardware knowledge base, self-indexing board wiring inventory (`boards/<variant>-<probe_serial>.toml`), per-family silicon/debugger quirks (`quirks/*.md`), and reusable OpenOCD Tcl configurations (`openocd/*.cfg`) for driving `openocd`, `gdb-multiarch`, `readelf`, `nm`, `objdump`, and `stty` directly against the lab targets on `lab-host-01` (RP2040, RP2350) and `lab-host-02` (ESP32-C6).
 
 - **[`AGENTS.md`](AGENTS.md)**: On-demand routing rules and target workflow.
-- **[`boards/`](boards)** (`boards/<variant>-<probe_serial>.toml`): Self-indexing single source of truth for per-board `host`, `family`, `variant`, `probe_serial`, deterministic `/dev/serial/by-id/...` device paths, `[[signals]]`, and `[[tasks]]`.
+- **[`boards/`](boards)** (`boards/<variant>-<probe_serial>.toml`): Self-indexing single source of truth for per-board `host`, `family`, `variant`, `probe_serial`, deterministic `/dev/serial/by-id/...` device paths, and `[[signals]]`.
 - **[`quirks/`](quirks)**: Per-family memory maps, boot rules, silicon/debugger quirks, and direct toolchain recipes:
   - [`quirks/rp2040.md`](quirks/rp2040.md)
   - [`quirks/rp2350.md`](quirks/rp2350.md)

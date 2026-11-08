@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-MAX_TASKS = 8
+BOARD_PATHS = sorted((REPO / "boards").glob("*.toml"))
 FAMILY_PIN_COUNTS = {"rp2040": 30, "rp2350": 30, "esp32c6": 31}
 ESP32C6_SHARED_RESERVED_PINS = {12, 13, 24, 25, 26, 27, 28, 29, 30}
 RESERVED_PINS = {
@@ -25,7 +25,6 @@ RESERVED_PINS = {
 REQUIRED_BOARD_KEYS = {"host", "family", "variant", "probe_serial", "uart_device"}
 ALLOWED_BOARD_KEYS = REQUIRED_BOARD_KEYS | {"recovery_uart_device"}
 SIGNAL_NAME = re.compile(r"[A-Z][A-Z0-9_]*\Z")
-TASK_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
 VARIANT_NAME = re.compile(r"[a-z0-9]+_[a-z0-9_]+\Z")
 EXPECTED_FAMILY_PROVENANCE = {
     "rp2040": (
@@ -94,16 +93,16 @@ def _check_signal(sig: dict, pin_count: int, variant: str) -> None:
 
 
 def test_board_manifests_are_valid() -> None:
-    paths = sorted((REPO / "boards").glob("*.toml"))
-    assert len(paths) == 6
+    assert len(BOARD_PATHS) == 6
     seen_serials: set[str] = set()
     seen_uarts: set[str] = set()
     agents_text = (REPO / "AGENTS.md").read_text(encoding="utf-8")
     assert "DO NOT ASSUME, MEASURE FACTS" in agents_text
     assert "boards/<variant>-<probe_serial>.toml" in agents_text
 
-    for path in paths:
+    for path in BOARD_PATHS:
         doc = tomllib.loads(path.read_text(encoding="utf-8"))
+        assert set(doc) == {"board", "signals"}
         board = doc["board"]
         assert REQUIRED_BOARD_KEYS <= set(board) <= ALLOWED_BOARD_KEYS
         assert board["host"] in {"lab-host-01", "lab-host-02"}
@@ -136,14 +135,6 @@ def test_board_manifests_are_valid() -> None:
         for sig in signals:
             _check_signal(sig, pin_count, variant)
 
-        tasks = doc["tasks"]
-        assert 1 <= len(tasks) <= MAX_TASKS
-        assert len({t["name"] for t in tasks}) == len(tasks)
-        for task in tasks:
-            assert TASK_NAME.match(task["name"])
-            assert task["period_ms"] >= 1
-            assert 0 <= task["offset_ms"] < task["period_ms"]
-
 
 def test_openocd_configs_and_quirks_exist() -> None:
     sram_cfg = (REPO / "openocd" / "cortex-m-sram.cfg").read_text(encoding="utf-8")
@@ -158,12 +149,17 @@ def test_openocd_configs_and_quirks_exist() -> None:
     assert "proc sram_boot_esp32c6" in esp_cfg
     for family, required_tokens in EXPECTED_FAMILY_PROVENANCE.items():
         text = (REPO / "quirks" / f"{family}.md").read_text(encoding="utf-8")
-        assert "riscv32-esp-elf" not in text
-        for token in (*required_tokens, "tools/dlt_codec.py"):
+        for forbidden in ("riscv32-esp-elf", "tools/dlt_codec.py", "[[tasks]]"):
+            assert forbidden not in text
+        for token in required_tokens:
             assert token in text
-    for doc_name in ("AGENTS.md", "README.md"):
+    esp_quirks = (REPO / "quirks" / "esp32c6.md").read_text(encoding="utf-8")
+    assert "os.O_NONBLOCK" in esp_quirks
+    assert "0x600b0844" in esp_quirks
+    for doc_name in ("AGENTS.md", "README.md", ".agents/skills/embedded-control/SKILL.md"):
         doc_text = (REPO / doc_name).read_text(encoding="utf-8")
-        assert "riscv32-esp-elf" not in doc_text
+        for forbidden in ("riscv32-esp-elf", "tools/dlt_codec.py", "[[tasks]]"):
+            assert forbidden not in doc_text
     for variant in EXPECTED_VARIANT_PROVENANCE:
         family = variant.split("_", 1)[0]
         assert variant in (REPO / "quirks" / f"{family}.md").read_text(encoding="utf-8")
@@ -190,6 +186,9 @@ def _live_openocd_cmd(family: str, serial: str) -> str:
         f"openocd-esp32 -c 'adapter serial {serial}' -f board/esp32c6-builtin.cfg "
         f"-c '{esp_cfg}' -c '"
         "init; halt; "
+        "set a0_orig [lindex [reg a0] end]; reg a0 0xdeadbeef; "
+        "esp32c6 arp_examine; halt; "
+        "echo A0=[lindex [reg a0] end]; reg a0 [set a0_orig]; "
         "echo [mdw 0x600b0844 2]; "
         "echo [mdw 0x600b0850 2]; "
         "echo [mdw 0x600953fc 1]; "
@@ -203,30 +202,31 @@ def _live_openocd_cmd(family: str, serial: str) -> str:
 
 
 @pytest.mark.skipif(os.environ.get("HW_LIVE") != "1", reason="set HW_LIVE=1 for live hardware E2E")
-def test_live_e2e_devices_and_openocd() -> None:
-    for path in sorted((REPO / "boards").glob("*.toml")):
-        board = tomllib.loads(path.read_text(encoding="utf-8"))["board"]
-        host = board["host"]
-        family = board["family"]
-        variant = board["variant"]
-        serial = board["probe_serial"]
-        devs = [board["uart_device"]]
-        if "recovery_uart_device" in board:
-            devs.append(board["recovery_uart_device"])
-        dev_check = " && ".join(f'test -c "{d}"' for d in devs)
-        cmd = f"{dev_check} && {_live_openocd_cmd(family, serial)}"
-        proc = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", host, cmd],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        out = proc.stdout + proc.stderr
-        for expected_token in EXPECTED_VARIANT_PROVENANCE[variant]:
-            assert expected_token in out, f"{serial} ({variant}) missing {expected_token!r}"
-        if family == "esp32c6":
-            octets = [part.lower() for part in serial.split(":")]
-            efuse_mac_words = f"{''.join(octets[2:])} fffe{''.join(octets[:2])}"
-            assert efuse_mac_words in out, f"{serial} eFuse MAC mismatch: {efuse_mac_words!r}"
-        assert "Execution of event examine-" not in out
+@pytest.mark.parametrize("path", BOARD_PATHS, ids=lambda p: p.stem)
+def test_live_e2e_devices_and_openocd(path: Path) -> None:
+    board = tomllib.loads(path.read_text(encoding="utf-8"))["board"]
+    host = board["host"]
+    family = board["family"]
+    variant = board["variant"]
+    serial = board["probe_serial"]
+    devs = [board["uart_device"]]
+    if "recovery_uart_device" in board:
+        devs.append(board["recovery_uart_device"])
+    dev_check = " && ".join(f'test -c "{d}" -a -r "{d}" -a -w "{d}"' for d in devs)
+    cmd = f"{dev_check} && {_live_openocd_cmd(family, serial)}"
+    proc = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", host, cmd],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    out = proc.stdout + proc.stderr
+    for expected_token in EXPECTED_VARIANT_PROVENANCE[variant]:
+        assert expected_token in out, f"{serial} ({variant}) missing {expected_token!r}"
+    if family == "esp32c6":
+        octets = [part.lower() for part in serial.split(":")]
+        efuse_mac_words = f"{''.join(octets[2:])} fffe{''.join(octets[:2])}"
+        assert efuse_mac_words in out, f"{serial} eFuse MAC mismatch: {efuse_mac_words!r}"
+        assert "A0=0xdeadbeef" in out, f"{serial} failed to preserve a0 across arp_examine"
+    assert "Execution of event examine-" not in out

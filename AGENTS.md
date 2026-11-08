@@ -8,7 +8,7 @@
 
 Every board manifest in [`boards/`](boards) is named `<variant>-<probe_serial>.toml`, where `<variant>` follows the schema `<family>_<variant_slug>` (e.g. `rp2040_pico`, `rp2350_pico2_w`, `esp32c6_fh4`, `esp32c6_qfn40`). Listing [`boards/`](boards) or globbing `boards/<family>_*.toml` immediately identifies every target's silicon `family`, physical package/module `variant`, and `probe_serial` without a separate routing table.
 
-All per-board hardware facts (`host`, `family`, `variant`, `probe_serial`, `/dev/serial/by-id/...` `uart_device`, `recovery_uart_device`, `[[signals]]`, and `[[tasks]]`) live exclusively in [`boards/<variant>-<probe_serial>.toml`](boards) (single source of truth).
+All per-board hardware facts (`host`, `family`, `variant`, `probe_serial`, `/dev/serial/by-id/...` `uart_device`, `recovery_uart_device`, and `[[signals]]`) live exclusively in [`boards/<variant>-<probe_serial>.toml`](boards) (single source of truth).
 
 ---
 
@@ -16,6 +16,6 @@ All per-board hardware facts (`host`, `family`, `variant`, `probe_serial`, `/dev
 
 Before flashing, booting, debugging, or capturing UART output on any board:
 
-1. **Discover and read [`boards/<variant>-<probe_serial>.toml`](boards)** for the authoritative `host`, `family`, `variant`, `probe_serial`, `uart_device`, `recovery_uart_device` (ESP32-C6), `[[signals]]`, and `[[tasks]]`.
+1. **Discover and read [`boards/<variant>-<probe_serial>.toml`](boards)** for the authoritative `host`, `family`, `variant`, `probe_serial`, `uart_device`, `recovery_uart_device` (ESP32-C6), and `[[signals]]`.
 2. **Read [`quirks/<family>.md`](quirks)** ([`quirks/rp2040.md`](quirks/rp2040.md), [`quirks/rp2350.md`](quirks/rp2350.md), [`quirks/esp32c6.md`](quirks/esp32c6.md)) for that family's measured silicon/variant IDs, memory map, reserved/unbonded pins, debugger quirks ([`openocd/cortex-m-sram.cfg`](openocd/cortex-m-sram.cfg), [`openocd/esp32c6-quirks.cfg`](openocd/esp32c6-quirks.cfg)), and copy-pasteable `openocd`, `gdb-multiarch`, and `stty` recipes.
 3. **Verify hardware facts after any board or doc change** by running `uv run pytest` (offline manifest/provenance checks) and `HW_LIVE=1 uv run pytest` (live OpenOCD silicon & flash ID verification across `lab-host-01` and `lab-host-02`).

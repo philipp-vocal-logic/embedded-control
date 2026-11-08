@@ -69,12 +69,8 @@ ssh lab-host-02 "d=\$(mktemp -d) && trap 'rm -rf \"\$d\"' EXIT && cd \"\$d\" && 
 gdb-multiarch -q -batch build/esp32c6/sram/firmware.elf \
   -ex "target extended-remote | ssh lab-host-02 \"openocd-esp32 -c 'gdb_port pipe; gdb_memory_map disable; log_output /dev/null' -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c '$(cat openocd/esp32c6-quirks.cfg)'\"" \
   -ex "info reg pc sp a0" \
-  -ex "p tick_ms" \
-  -ex "p trace_ringbuffer" \
   -ex "monitor resume" \
   -ex "detach"
-
-# Or drive DLT trace/RPC via embedded-c89's tools/dlt_codec.py (make hw-trace / make hw-rpc HW_FAMILY=esp32c6).
 ```
 
 ### D. UART Stream Capture & Out-of-Band Reset Recovery
@@ -82,14 +78,11 @@ gdb-multiarch -q -batch build/esp32c6/sram/firmware.elf \
 # Read raw bytes from the board's deterministic /dev/serial/by-id/ UART path:
 ssh lab-host-02 'DEV="<uart_device>"; stty -F "$DEV" 115200 raw -echo && timeout 1.0 head -c 128 "$DEV" | xxd'
 
-# Decode AUTOSAR DLT v1 serial frames (DLS\x01) in embedded-c89:
-ssh lab-host-02 'DEV="<uart_device>"; stty -F "$DEV" 115200 raw -echo && timeout 1.5 head -c 256 "$DEV"' | uv run python tools/dlt_codec.py trace-uart --limit 1
-
 # Recover an ESP32-C6 board whose USB-JTAG (303a:1001) disappeared by pulsing EN via its paired CP2102N recovery_uart_device:
-ssh lab-host-02 'python3 -c "import fcntl, termios, time; fd = open(\"<recovery_uart_device>\", \"rb\"); fcntl.ioctl(fd, termios.TIOCMBIS, int.to_bytes(termios.TIOCM_RTS, 4, \"little\")); time.sleep(0.1); fcntl.ioctl(fd, termios.TIOCMBIC, int.to_bytes(termios.TIOCM_RTS, 4, \"little\"))"'
+ssh lab-host-02 'python3 -c "import fcntl, os, termios, time; fd = os.open(\"<recovery_uart_device>\", os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK); fcntl.ioctl(fd, termios.TIOCMBIS, int.to_bytes(termios.TIOCM_RTS, 4, \"little\")); time.sleep(0.1); fcntl.ioctl(fd, termios.TIOCMBIC, int.to_bytes(termios.TIOCM_RTS, 4, \"little\")); os.close(fd)"'
 ```
 
 ### E. Measure Silicon, eFuse Package, & SPI1 Flash JEDEC IDs via OpenOCD
 ```bash
-ssh lab-host-02 "openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c '$(cat openocd/esp32c6-quirks.cfg)' -c 'init; halt; echo [mdw 0x600b0850 2]; echo [mdw 0x600953fc 1]; set u1 [mrw 0x60003018]; set u2 [mrw 0x60003020]; mww 0x60003028 23; mww 0x60003018 0x90000000; mww 0x60003020 0x7000009f; mww 0x60003058 0; mww 0x60003000 0x40000; sleep 10; echo [format \"RDID=0x%06x\" [expr {[mrw 0x60003058] & 0xffffff}]]; mww 0x60003018 [set u1]; mww 0x60003020 [set u2]; resume; shutdown'"
+ssh lab-host-02 "openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c '$(cat openocd/esp32c6-quirks.cfg)' -c 'init; halt; echo [mdw 0x600b0844 2]; echo [mdw 0x600b0850 2]; echo [mdw 0x600953fc 1]; set u1 [mrw 0x60003018]; set u2 [mrw 0x60003020]; mww 0x60003028 23; mww 0x60003018 0x90000000; mww 0x60003020 0x7000009f; mww 0x60003058 0; mww 0x60003000 0x40000; sleep 10; echo [format \"RDID=0x%06x\" [expr {[mrw 0x60003058] & 0xffffff}]]; mww 0x60003018 [set u1]; mww 0x60003020 [set u2]; resume; shutdown'"
 ```
