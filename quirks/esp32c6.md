@@ -1,6 +1,6 @@
 # `esp32c6` — Target Specifications, Quirks, & Direct Toolchain Recipes
 
-> **Board Manifests**: Look up `<probe_serial>`, `<uart_device>`, and `<recovery_uart_device>` in [`boards/02:00:00:00:00:05.toml`](../boards/02:00:00:00:00:05.toml), [`boards/02:00:00:00:00:02.toml`](../boards/02:00:00:00:00:02.toml), or [`boards/02:00:00:00:00:01.toml`](../boards/02:00:00:00:00:01.toml) (SSH host: `lab-host-02`).
+> **Board Manifests**: Look up `<probe_serial>`, `<uart_device>`, `<recovery_uart_device>`, `variant`, and `[[signals]]` in [`boards/<serial>.toml`](../boards) via [`AGENTS.md`](../AGENTS.md) (SSH host: `lab-host-02`).
 
 ---
 
@@ -8,34 +8,40 @@
 
 | Property | Specification |
 | :--- | :--- |
-| **Core / Architecture** | `riscv32` (`rv32imac_zicsr`, `EM_RISCV = 243`) |
-| **Silicon & Debug IDs** | `chip_identifier = 0x19080000`, `debug_identifier = 0x0000dc25` (`JTAG tap/device ID`) |
+| **Core / Architecture** | `riscv32` (`rv32imac_zicsr`, `EM_RISCV = 243`, `misa = 0x40903105`) |
+| **Shared Silicon & Debug IDs** | `debug_identifier = 0x0000dc25` (`JTAG tap/device ID`), `SYSCON_DATE_REG` (`0x600953fc`) `= 0x02206110`, Silicon revision `v0.2` |
+| **Variant `esp32c6_fh4`** | `ESP32-C6FH4 (QFN32)` (`ESP32-C6-MINI-1`): `0x600b0850 = 0x19080000` (`PKG_VERSION = 1`), `0x600b0854 = 0x00000029` (`FLASH_CAP = 1`), SPI1 JEDEC `RDID = 0x164046` (`4 MiB` in-package XMC SiP flash) |
+| **Variant `esp32c6_qfn40`** | `ESP32-C6 (QFN40)` (`ESP32-C6-WROOM-1-N8`): `0x600b0850 = 0x18080000` (`PKG_VERSION = 0`), `0x600b0854 = 0x00000000` (`FLASH_CAP = 0`), SPI1 JEDEC `RDID = 0x1740c8` (`8 MiB` external GigaDevice flash) |
 | **Hardware Debug Resources** | `transport = jtag`, `4` hardware breakpoints, `4` watchpoints |
 | **Flash Region** | — (SRAM execution used for bare-metal targets) |
 | **SRAM Region & Boot Rule** | `0x40800000`–`0x4086e610` (`440 KiB` usable HP SRAM; **`0x4086e610`–`0x4087ffff` is reserved by the ROM bootloader**). Entry point `esp32c6_entry` at `0x40800000`. |
-| **GPIO & Pad Base** | `GPIO_BASE = 0x60090000`, pins `0..30` (31 pins, pull-up/pull-down) |
+| **GPIO & Pad Base** | `IO_MUX_BASE = 0x60090000`, `GPIO_BASE = 0x60091000`, pins `0..30` (`31` internal pads). Reserved/unbonded: `esp32c6_fh4` = `{10, 11, 12, 13, 24..30}`, `esp32c6_qfn40` = `{12, 13, 14, 24..30}`. |
 | **Remote OpenOCD Command (`lab-host-02`)** | `openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c "$(cat openocd/esp32c6-quirks.cfg)"` |
 
 ---
 
 ## 2. Critical Silicon & Debugger Quirks
 
-1. **ESP32-C6 OpenOCD `a0` Clobber ([`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg))**:
+1. **Package & Pin Bonding Differences (`esp32c6_fh4` QFN32 vs `esp32c6_qfn40` QFN40)**:
+   - Both variants share USB-Serial/JTAG on `GPIO12`–`13` and SPI0/1 flash on `GPIO24`–`30`.
+   - On `esp32c6_fh4` (`QFN32` with `4 MiB` in-package SiP flash), `GPIO10` and `GPIO11` are **not bonded out** to package pins (`GPIO14` is bonded out).
+   - On `esp32c6_qfn40` (`QFN40` without in-package flash), `GPIO14` is **not bonded out** to any package pin (`GPIO10` and `GPIO11` are bonded out).
+2. **ESP32-C6 OpenOCD `a0` Clobber ([`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg))**:
    - `openocd-esp32`'s `examine()` probes unsupported `vlenb`/`mtopi` CSRs, triggering a Debug Mode exception in the ESP32-C6 Debug ROM (`0x20000000`) that overwrites `a0` (`x10`) with `0x20000000` and briefly resumes the hart unless `examine-start`/`examine-end` hooks save and restore `a0`.
    - [`openocd/esp32c6-quirks.cfg`](../openocd/esp32c6-quirks.cfg) is written with `[set ...]` (no `$` variables), so `-c "$(cat openocd/esp32c6-quirks.cfg)"` (or `-c '$(cat openocd/esp32c6-quirks.cfg)'` inside GDB's `target extended-remote | ssh ...`) expands locally on the host and runs remotely over SSH without any `\$` / `\\\$` escaping.
-2. **ROM Bootloader SRAM Ceiling (`0x4086e610`)**:
+3. **ROM Bootloader SRAM Ceiling (`0x4086e610`)**:
    - Never link sections or place stack above `0x4086e610`; `0x4086e610`–`0x4087ffff` is used by the ESP32-C6 ROM bootloader.
-3. **GDB Pipe Ordering, `gdb_memory_map disable`, & `monitor resume` on Detach**:
+4. **GDB Pipe Ordering, `gdb_memory_map disable`, & `monitor resume` on Detach**:
    - When connecting `gdb-multiarch` to `openocd-esp32` via `target extended-remote | ssh ...`, pass `-c 'gdb_port pipe; gdb_memory_map disable; log_output /dev/null'` as the **first** `-c` flag so Tcl output doesn't corrupt the GDB RSP pipe.
    - Always run `-ex "monitor resume"` before `-ex "detach"` so the target continues executing after GDB disconnects.
-4. **Out-of-Band `EN` Recovery via Paired CP2102N (`recovery_uart_device`)**:
+5. **Out-of-Band `EN` Recovery via Paired CP2102N (`recovery_uart_device`)**:
    - If the built-in USB-JTAG (`303a:1001`) disappears because firmware wedged the core or reconfigured USB pins, pulse `EN` via RTS on the board's paired `recovery_uart_device` from [`boards/<serial>.toml`](../boards). Never hardcode another board's CP2102N serial.
 
 ---
 
 ## 3. Direct Standard-Tool Recipes
 
-Replace `<probe_serial>`, `<uart_device>`, and `<recovery_uart_device>` with the exact values from [`boards/<serial>.toml`](../boards) (e.g. `02:00:00:00:00:05`, `02:00:00:00:00:02`, or `02:00:00:00:00:01`).
+Replace `<probe_serial>`, `<uart_device>`, and `<recovery_uart_device>` with the exact values from [`boards/<serial>.toml`](../boards).
 
 ### A. Inspect ELF Segments, Symbols, & Disassembly Locally
 ```bash
@@ -72,4 +78,9 @@ ssh lab-host-02 'DEV="<uart_device>"; stty -F "$DEV" 115200 raw -echo && timeout
 
 # Recover an ESP32-C6 board whose USB-JTAG (303a:1001) disappeared by pulsing EN via its paired CP2102N recovery_uart_device:
 ssh lab-host-02 'python3 -c "import fcntl, termios, time; fd = open(\"<recovery_uart_device>\", \"rb\"); fcntl.ioctl(fd, termios.TIOCMBIS, int.to_bytes(termios.TIOCM_RTS, 4, \"little\")); time.sleep(0.1); fcntl.ioctl(fd, termios.TIOCMBIC, int.to_bytes(termios.TIOCM_RTS, 4, \"little\"))"'
+```
+
+### E. Measure Silicon, eFuse Package, & SPI1 Flash JEDEC IDs via OpenOCD
+```bash
+ssh lab-host-02 "openocd-esp32 -c 'adapter serial <probe_serial>' -f board/esp32c6-builtin.cfg -c '$(cat openocd/esp32c6-quirks.cfg)' -c 'init; halt; echo [mdw 0x600b0850 2]; echo [mdw 0x600953fc 1]; set u1 [mrw 0x60003018]; set u2 [mrw 0x60003020]; mww 0x60003028 23; mww 0x60003018 0x90000000; mww 0x60003020 0x7000009f; mww 0x60003058 0; mww 0x60003000 0x40000; sleep 10; echo [format \"RDID=0x%06x\" [expr {[mrw 0x60003058] & 0xffffff}]]; mww 0x60003018 [set u1]; mww 0x60003020 [set u2]; resume; shutdown'"
 ```

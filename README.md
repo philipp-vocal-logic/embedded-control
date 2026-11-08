@@ -18,4 +18,5 @@ Declarative hardware knowledge base, board wiring inventory (`boards/*.toml`), p
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest -q
+HW_LIVE=1 uv run pytest -q
 ```

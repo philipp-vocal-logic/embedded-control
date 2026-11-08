@@ -13,28 +13,47 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 MAX_TASKS = 8
 FAMILY_PIN_COUNTS = {"rp2040": 30, "rp2350": 30, "esp32c6": 31}
-VARIANT_FAMILIES = {"pico": "rp2040", "pico_w": "rp2040", "pico2": "rp2350", "pico2_w": "rp2350"}
+ESP32C6_SHARED_RESERVED_PINS = {12, 13, 24, 25, 26, 27, 28, 29, 30}
 RESERVED_PINS = {
-    "pico": {23, 24, 29},
-    "pico_w": {23, 24, 25, 29},
-    "pico2": {23, 24, 29},
-    "pico2_w": {23, 24, 25, 29},
+    "rp2040_pico": {23, 24, 29},
+    "rp2040_pico_w": {23, 24, 25, 29},
+    "rp2350_pico2": {23, 24, 29},
+    "rp2350_pico2_w": {23, 24, 25, 29},
+    "esp32c6_fh4": ESP32C6_SHARED_RESERVED_PINS | {10, 11},
+    "esp32c6_qfn40": ESP32C6_SHARED_RESERVED_PINS | {14},
 }
-REQUIRED_BOARD_KEYS = {"name", "host", "family", "probe_serial", "uart_device"}
-ALLOWED_BOARD_KEYS = REQUIRED_BOARD_KEYS | {"variant", "recovery_uart_device"}
+REQUIRED_BOARD_KEYS = {"name", "host", "family", "variant", "probe_serial", "uart_device"}
+ALLOWED_BOARD_KEYS = REQUIRED_BOARD_KEYS | {"recovery_uart_device"}
 SIGNAL_NAME = re.compile(r"[A-Z][A-Z0-9_]*\Z")
 TASK_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
-EXPECTED_PROVENANCE = {
+VARIANT_NAME = re.compile(r"[a-z0-9]+_[a-z0-9_]+\Z")
+EXPECTED_FAMILY_PROVENANCE = {
     "rp2040": ("0x10002927", "0x0bc12477", "0x4001c000", "openocd/cortex-m-sram.cfg"),
     "rp2350": ("0x20004927", "0x4c013477", "0x40038000", "openocd/cortex-m-sram.cfg"),
-    "esp32c6": ("0x19080000", "0x0000dc25", "0x60090000", "openocd/esp32c6-quirks.cfg"),
+    "esp32c6": (
+        "0x19080000",
+        "0x18080000",
+        "0x0000dc25",
+        "0x60090000",
+        "0x60091000",
+        "openocd/esp32c6-quirks.cfg",
+    ),
 }
+EXPECTED_VARIANT_PROVENANCE: dict[str, tuple[str, ...]] = {
+    "rp2040_pico": ("0x0bc12477", "10002927"),
+    "rp2350_pico2_w": ("0x4c013477", "20004927"),
+    "esp32c6_fh4": ("0x0000dc25", "19080000 00000029", "02206110", "RDID=0x164046"),
+    "esp32c6_qfn40": ("0x0000dc25", "18080000 00000000", "02206110", "RDID=0x1740c8"),
+}
+AGENTS_ROW = re.compile(
+    r"^\|\s*\[`([^`]+)`\]\([^)]+\)\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*\[`([^`]+)`\]\([^)]+\)\s*\|$"
+)
 
 
 def _check_signal(sig: dict, pin_count: int, variant: str) -> None:
     assert SIGNAL_NAME.match(sig["name"])
     assert 0 <= sig["pin"] < pin_count
-    assert sig["pin"] not in RESERVED_PINS.get(variant, set())
+    assert sig["pin"] not in RESERVED_PINS[variant]
     assert sig["dir"] in {"in", "out"}
     assert sig["active"] in {"high", "low"}
     assert sig.get("pull", "none") in {"none", "up", "down"}
@@ -42,9 +61,13 @@ def _check_signal(sig: dict, pin_count: int, variant: str) -> None:
         assert sig.get("pull", "none") == "none"
 
 
-def test_board_manifests_are_valid() -> None:
+def test_board_manifests_and_agents_index_are_valid() -> None:
     paths = sorted((REPO / "boards").glob("*.toml"))
     assert len(paths) == 6
+    seen_serials: set[str] = set()
+    seen_uarts: set[str] = set()
+    manifest_rows: set[tuple[str, str, str, str, str]] = set()
+
     for path in paths:
         doc = tomllib.loads(path.read_text(encoding="utf-8"))
         board = doc["board"]
@@ -54,11 +77,22 @@ def test_board_manifests_are_valid() -> None:
         assert board["uart_device"].startswith("/dev/serial/by-id/")
         family = board["family"]
         pin_count = FAMILY_PIN_COUNTS[family]
-        variant = board.get("variant", "")
-        if variant:
-            assert VARIANT_FAMILIES[variant] == family
+        variant = board["variant"]
+        assert VARIANT_NAME.match(variant)
+        assert variant.startswith(f"{family}_")
+        assert variant in RESERVED_PINS
+        assert variant in EXPECTED_VARIANT_PROVENANCE
+
+        assert board["probe_serial"] not in seen_serials
+        seen_serials.add(board["probe_serial"])
+        assert board["uart_device"] not in seen_uarts
+        seen_uarts.add(board["uart_device"])
+
         if family == "esp32c6":
-            assert board["recovery_uart_device"].startswith("/dev/serial/by-id/")
+            recovery = board["recovery_uart_device"]
+            assert recovery.startswith("/dev/serial/by-id/")
+            assert recovery not in seen_uarts
+            seen_uarts.add(recovery)
 
         signals = doc["signals"]
         assert 1 <= len(signals) <= pin_count
@@ -75,8 +109,19 @@ def test_board_manifests_are_valid() -> None:
             assert task["period_ms"] >= 1
             assert 0 <= task["offset_ms"] < task["period_ms"]
 
+        manifest_rows.add(
+            (f"boards/{path.name}", board["host"], family, variant, f"quirks/{family}.md")
+        )
 
-def test_openocd_configs_exist() -> None:
+    agents_text = (REPO / "AGENTS.md").read_text(encoding="utf-8")
+    assert "DO NOT ASSUME, MEASURE FACTS" in agents_text
+    agents_rows = {
+        m.groups() for line in agents_text.splitlines() if (m := AGENTS_ROW.match(line.strip()))
+    }
+    assert agents_rows == manifest_rows
+
+
+def test_openocd_configs_and_quirks_exist() -> None:
     sram_cfg = (REPO / "openocd" / "cortex-m-sram.cfg").read_text(encoding="utf-8")
     esp_cfg = (REPO / "openocd" / "esp32c6-quirks.cfg").read_text(encoding="utf-8")
     for cfg in (sram_cfg, esp_cfg):
@@ -87,11 +132,13 @@ def test_openocd_configs_exist() -> None:
     assert "esp32c6 configure -event examine-start" in esp_cfg
     assert "esp32c6 configure -event examine-end" in esp_cfg
     assert "proc sram_boot_esp32c6" in esp_cfg
-    assert (REPO / "AGENTS.md").is_file()
-    for family, required_tokens in EXPECTED_PROVENANCE.items():
+    for family, required_tokens in EXPECTED_FAMILY_PROVENANCE.items():
         text = (REPO / "quirks" / f"{family}.md").read_text(encoding="utf-8")
         for token in (*required_tokens, "tools/dlt_codec.py"):
             assert token in text
+    for variant in EXPECTED_VARIANT_PROVENANCE:
+        family = variant.split("_", 1)[0]
+        assert variant in (REPO / "quirks" / f"{family}.md").read_text(encoding="utf-8")
 
 
 def _live_openocd_cmd(family: str, serial: str) -> str:
@@ -101,17 +148,29 @@ def _live_openocd_cmd(family: str, serial: str) -> str:
         return (
             f"openocd -c 'adapter serial {serial}' -f interface/cmsis-dap.cfg "
             f"-c 'transport select swd' -c 'set USE_CORE 0' -c 'adapter speed 5000' "
-            f"-f target/rp2040.cfg -c '{sram_cfg}' -c 'init; halt; reg pc; resume; shutdown'"
+            f"-f target/rp2040.cfg -c '{sram_cfg}' "
+            f"-c 'init; halt; echo [mdw 0x40000000 1]; resume; shutdown'"
         )
     if family == "rp2350":
         return (
             f"openocd-rpi -c 'adapter serial {serial}' -f interface/cmsis-dap.cfg "
             f"-c 'transport select swd' -c 'set USE_CORE 0' -f target/rp2350.cfg "
-            f"-c 'adapter speed 5000' -c '{sram_cfg}' -c 'init; halt; reg pc; resume; shutdown'"
+            f"-c 'adapter speed 5000' -c '{sram_cfg}' "
+            f"-c 'init; halt; echo [mdw 0x40000000 1]; resume; shutdown'"
         )
     return (
         f"openocd-esp32 -c 'adapter serial {serial}' -f board/esp32c6-builtin.cfg "
-        f"-c '{esp_cfg}' -c 'init; halt; reg pc; reg a0; resume; shutdown'"
+        f"-c '{esp_cfg}' -c '"
+        "init; halt; "
+        "echo [mdw 0x600b0844 2]; "
+        "echo [mdw 0x600b0850 2]; "
+        "echo [mdw 0x600953fc 1]; "
+        "set u1 [mrw 0x60003018]; set u2 [mrw 0x60003020]; "
+        "mww 0x60003028 23; mww 0x60003018 0x90000000; mww 0x60003020 0x7000009f; "
+        "mww 0x60003058 0; mww 0x60003000 0x40000; sleep 10; "
+        'echo [format "RDID=0x%06x" [expr {[mrw 0x60003058] & 0xffffff}]]; '
+        "mww 0x60003018 [set u1]; mww 0x60003020 [set u2]; "
+        "resume; shutdown'"
     )
 
 
@@ -119,7 +178,10 @@ def _live_openocd_cmd(family: str, serial: str) -> str:
 def test_live_e2e_devices_and_openocd() -> None:
     for path in sorted((REPO / "boards").glob("*.toml")):
         board = tomllib.loads(path.read_text(encoding="utf-8"))["board"]
-        host, family, serial = board["host"], board["family"], board["probe_serial"]
+        host = board["host"]
+        family = board["family"]
+        variant = board["variant"]
+        serial = board["probe_serial"]
         devs = [board["uart_device"]]
         if "recovery_uart_device" in board:
             devs.append(board["recovery_uart_device"])
@@ -133,5 +195,10 @@ def test_live_e2e_devices_and_openocd() -> None:
             timeout=20,
         )
         out = proc.stdout + proc.stderr
-        assert EXPECTED_PROVENANCE[family][1] in out
+        for expected_token in EXPECTED_VARIANT_PROVENANCE[variant]:
+            assert expected_token in out, f"{serial} ({variant}) missing {expected_token!r}"
+        if family == "esp32c6":
+            octets = [part.lower() for part in serial.split(":")]
+            efuse_mac_words = f"{''.join(octets[2:])} fffe{''.join(octets[:2])}"
+            assert efuse_mac_words in out, f"{serial} eFuse MAC mismatch: {efuse_mac_words!r}"
         assert "Execution of event examine-" not in out

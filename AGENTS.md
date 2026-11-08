@@ -1,19 +1,21 @@
 # `embedded-control` — Lab Hardware Inventory & Routing Rules
 
-> **Principle (KISS & YAGNI)**: Drive the standard embedded toolchain (`openocd`, `openocd-rpi`, `openocd-esp32`, `gdb-multiarch`, `arm-none-eabi-readelf`, `arm-none-eabi-nm`, `arm-none-eabi-objdump`, `riscv32-esp-elf-readelf`, `stty`, `ssh`) directly. Never wrap them in custom Python CLIs or error-truncating shell layers.
+> **Principle (DO NOT ASSUME, MEASURE FACTS — KISS & YAGNI)**: Never assume two boards in the same family share the same package, flash, or pinout, and never trust unverified prose over live silicon. Measure hardware facts (debug TAP/DPIDR, chip/package eFuses, flash JEDEC IDs, and GPIO state) directly using the standard embedded toolchain (`openocd`, `openocd-rpi`, `openocd-esp32`, `gdb-multiarch`, `arm-none-eabi-readelf`, `arm-none-eabi-nm`, `arm-none-eabi-objdump`, `riscv32-esp-elf-readelf`, `stty`, `ssh`). Never wrap them in custom Python CLIs or error-truncating shell layers, and keep each fact in one authoritative file so it cannot rot.
 
 ---
 
-## 1. Lab Hardware Inventory (`boards/*.toml`)
+## 1. Lab Hardware Routing Index (`boards/*.toml`)
 
-| Board Manifest | SSH Host | Family | Variant | Family Quirks & Recipes | `LED_STATUS` | `LED_USER` | `BUTTON_USER` |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| [`boards/PROBE00000000002.toml`](boards/PROBE00000000002.toml) | `lab-host-01` | `rp2040` | `pico` | [`quirks/rp2040.md`](quirks/rp2040.md) | GPIO 25 | GPIO 14 | GPIO 15 (`pull=up`, `active=low`) |
-| [`boards/PROBE00000000001.toml`](boards/PROBE00000000001.toml) | `lab-host-01` | `rp2350` | `pico2_w` | [`quirks/rp2350.md`](quirks/rp2350.md) | GPIO 16 | GPIO 14 | GPIO 15 (`pull=up`, `active=low`) |
-| [`boards/PROBE00000000003.toml`](boards/PROBE00000000003.toml) | `lab-host-01` | `rp2350` | `pico2_w` | [`quirks/rp2350.md`](quirks/rp2350.md) | GPIO 16 | GPIO 14 | GPIO 15 (`pull=up`, `active=low`) |
-| [`boards/02:00:00:00:00:05.toml`](boards/02:00:00:00:00:05.toml) | `lab-host-02` | `esp32c6` | — | [`quirks/esp32c6.md`](quirks/esp32c6.md) | GPIO 8 | GPIO 14 | GPIO 9 (`pull=up`, `active=low`) |
-| [`boards/02:00:00:00:00:02.toml`](boards/02:00:00:00:00:02.toml) | `lab-host-02` | `esp32c6` | — | [`quirks/esp32c6.md`](quirks/esp32c6.md) | GPIO 8 | GPIO 14 | GPIO 9 (`pull=up`, `active=low`) |
-| [`boards/02:00:00:00:00:01.toml`](boards/02:00:00:00:00:01.toml) | `lab-host-02` | `esp32c6` | — | [`quirks/esp32c6.md`](quirks/esp32c6.md) | GPIO 8 | GPIO 14 | GPIO 9 (`pull=up`, `active=low`) |
+Every board `variant` follows the schema `<family>_<variant_slug>` so both the silicon family and the physical module/package variant are obvious at a glance. Per-board signal wiring (`[[signals]]`), task schedules (`[[tasks]]`), and `/dev/serial/by-id/...` device paths live exclusively in [`boards/<serial>.toml`](boards) (single source of truth).
+
+| Board Manifest | SSH Host | Family | Variant | Family Quirks & Recipes |
+| :--- | :--- | :--- | :--- | :--- |
+| [`boards/PROBE00000000002.toml`](boards/PROBE00000000002.toml) | `lab-host-01` | `rp2040` | `rp2040_pico` | [`quirks/rp2040.md`](quirks/rp2040.md) |
+| [`boards/PROBE00000000001.toml`](boards/PROBE00000000001.toml) | `lab-host-01` | `rp2350` | `rp2350_pico2_w` | [`quirks/rp2350.md`](quirks/rp2350.md) |
+| [`boards/PROBE00000000003.toml`](boards/PROBE00000000003.toml) | `lab-host-01` | `rp2350` | `rp2350_pico2_w` | [`quirks/rp2350.md`](quirks/rp2350.md) |
+| [`boards/02:00:00:00:00:05.toml`](boards/02:00:00:00:00:05.toml) | `lab-host-02` | `esp32c6` | `esp32c6_fh4` | [`quirks/esp32c6.md`](quirks/esp32c6.md) |
+| [`boards/02:00:00:00:00:02.toml`](boards/02:00:00:00:00:02.toml) | `lab-host-02` | `esp32c6` | `esp32c6_qfn40` | [`quirks/esp32c6.md`](quirks/esp32c6.md) |
+| [`boards/02:00:00:00:00:01.toml`](boards/02:00:00:00:00:01.toml) | `lab-host-02` | `esp32c6` | `esp32c6_qfn40` | [`quirks/esp32c6.md`](quirks/esp32c6.md) |
 
 ---
 
@@ -21,8 +23,6 @@
 
 Before flashing, booting, debugging, or capturing UART output on any board:
 
-1. **Read the board manifest (`boards/<serial>.toml`)** to get the exact `host`, `probe_serial`, `uart_device`, `recovery_uart_device` (ESP32-C6), and `[[signals]]` / `[[tasks]]` definitions.
-2. **Read the family quirks file (`quirks/<family>.md`)** for that target's memory map, boot rules, silicon/debugger quirks ([`openocd/cortex-m-sram.cfg`](openocd/cortex-m-sram.cfg), [`openocd/esp32c6-quirks.cfg`](openocd/esp32c6-quirks.cfg)), and copy-pasteable `openocd`, `gdb-multiarch`, and `stty` recipes:
-   - [`quirks/rp2040.md`](quirks/rp2040.md) — Cortex-M0+, `boot2` CRC32, SRAM `VTOR`/`SP`/`PC` + watchdog `0x4005b000`, `gdb_memory_map disable`.
-   - [`quirks/rp2350.md`](quirks/rp2350.md) — Cortex-M33, `openocd-rpi`, PICOBIN `IMAGE_DEF`, SRAM `VTOR`/`SP`/`PC` + watchdog `0x400db000`, `gdb_memory_map disable`.
-   - [`quirks/esp32c6.md`](quirks/esp32c6.md) — RISC-V (`rv32imac_zicsr`), `openocd-esp32`, `0x4086e610` ROM bootloader SRAM ceiling, `a0` CSR probe preservation, CP2102N `EN`/RTS recovery.
+1. **Read [`boards/<serial>.toml`](boards)** for the authoritative `host`, `family`, `variant`, `probe_serial`, `uart_device`, `recovery_uart_device` (ESP32-C6), `[[signals]]`, and `[[tasks]]`.
+2. **Read [`quirks/<family>.md`](quirks)** for that family's measured silicon/variant IDs, memory map, reserved/unbonded pins, debugger quirks ([`openocd/cortex-m-sram.cfg`](openocd/cortex-m-sram.cfg), [`openocd/esp32c6-quirks.cfg`](openocd/esp32c6-quirks.cfg)), and copy-pasteable `openocd`, `gdb-multiarch`, and `stty` recipes.
+3. **Verify hardware facts after any board or doc change** by running `uv run pytest` (offline manifest/table/provenance checks) and `HW_LIVE=1 uv run pytest` (live OpenOCD silicon & flash ID verification across `lab-host-01` and `lab-host-02`).
