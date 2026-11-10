@@ -10,8 +10,9 @@ Declarative hardware knowledge base, per-family silicon/debugger quirks (`quirks
 ## Validation
 
 ```bash
+git config core.hooksPath .githooks  # once per clone
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest -q
-HW_LIVE=1 uv run pytest -q
+HW_LIVE=1 uv run pytest -q            # or -k <host> when a lab server is offline
 ```
