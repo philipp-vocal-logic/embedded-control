@@ -73,9 +73,8 @@ sudo rm -rf /opt/openocd-esp32 && sudo tar -xzf /tmp/openocd-esp32.tar.gz -C /op
 
 ## 4. External Firmware Repository Integration
 
-Recipes in [`quirks/*.md`](quirks) expand `<repo>/openocd/...` so they work directly from external firmware directories where `build/<family>/...` resides. Symlink the skill into external workspaces so relative links back to `<repo>` stay intact:
+Recipes in [`quirks/*.md`](quirks) expand `<repo>/openocd/...` so they work directly from external firmware directories where `build/<family>/...` resides. Add a single on-demand pointer in `<firmware_repo>/AGENTS.md` (substituting `<repo>` with the absolute path to this checkout):
 
-```bash
-mkdir -p <firmware_repo>/.agents/skills
-ln -s <repo>/.agents/skills/embedded-control <firmware_repo>/.agents/skills/embedded-control
+```markdown
+- **Hardware flashing, debugging, & UART**: Before touching lab hardware, read `<repo>/AGENTS.md` and use `<repo>/quirks/<family>.md` + `<repo>/boards/*.toml`.
 ```

@@ -20,7 +20,6 @@ DOC_PATHS = (
     REPO / "AGENTS.md",
     REPO / "SETUP.md",
     REPO / "README.md",
-    REPO / ".agents/skills/embedded-control/SKILL.md",
     *QUIRK_PATHS,
 )
 
