@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fast local feedback only; the merge check in CI is the gate.
+# Fast offline gate (~0.55s): lockfile, lint, formatting, and literate quirks/recipe checks.
 uv lock --check -q
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest -q

@@ -1,7 +1,7 @@
 [project]
 name = "embedded-control"
 version = "0.2.0"
-description = "Declarative hardware knowledge base, board manifests, and OpenOCD configs for direct agentic hardware control."
+description = "Declarative hardware knowledge base, untracked board discovery cache, and OpenOCD configs for direct agentic hardware control."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
